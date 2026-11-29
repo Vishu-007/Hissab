@@ -62,14 +62,15 @@ test('validation rejects bad entries', () => {
 
 test('formatINR uses Indian grouping', () => {
   assert.equal(L.formatINR(12345600), '₹1,23,456');
+  assert.equal(L.formatINR(-12345625), '-₹1,23,456.25');
 });
 
-test('claim sheet flags days below minimum wage, in English and Kannada', () => {
+test('wage statement shows an illustrative comparison with Kannada labels', () => {
   const db = buildSeed(new Date('2026-11-29T10:00:00Z'));
   const html = buildClaimHtml(db, 'c_ramesh', 89900);
-  assert.match(html, /Wage Claim Sheet/);
+  assert.match(html, /Worker-Maintained Wage Statement/);
   assert.match(html, /ವೇತನ/);
-  assert.match(html, /below the configured minimum wage/);
+  assert.match(html, /below the illustrative daily rate/);
   assert.equal(buildClaimHtml(db, 'nope', 89900), null);
 });
 

@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const vm = require('node:vm');
 
 // Point the store at a throwaway folder before the server loads it.
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hisaab-test-'));
@@ -88,4 +89,66 @@ test('remove and restore a payment; bad requests are refused', async () => {
   assert.equal(back.summary.paid, paidBefore);
   assert.equal((await post('/api/remove', { kind: 'nope', id: 'x' })).status, 400);
   assert.equal((await post('/api/remove', { kind: 'payment', id: 'missing' })).status, 404);
+});
+
+test('voice commands confirm ledger changes against the real API', { timeout: 5000 }, async () => {
+  // Drive the same transcript handler used by the microphone and test chips.
+  let markReady;
+  const ready = new Promise((resolve) => { markReady = resolve; });
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        addEventListener() {},
+        classList: { toggle() {} },
+        set textContent(value) { this.text = value; if (id === 'who') markReady(); },
+        get textContent() { return this.text; },
+      });
+    }
+    return elements.get(id);
+  };
+  const window = { HisaabParser: require('../public/parser'), addEventListener() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8'), {
+    window,
+    document: { getElementById: element, addEventListener() {} },
+    navigator: { onLine: true },
+    localStorage: { getItem: () => null },
+    fetch: (url, options) => fetch(base + url, options),
+  });
+  await ready;
+  const speak = (text) => window.Hisaab.handleUtterance(text, 1);
+  const before = await state();
+
+  await speak('Ramesh ne aaj 1000 nahi diye');
+  assert.equal((await state()).payments.length, before.payments.length);
+  await speak('Suresh ne 1000 diye');
+  assert.match(element('say').textContent, /सुरेश से 1000 रुपये/);
+  await speak('haan, 1000 nahi');
+  assert.equal((await state()).payments.length, before.payments.length);
+  await speak('नहीं');
+  assert.equal((await state()).payments.length, before.payments.length);
+  await speak('Kal Suresh ne 1000.25 diye');
+  await speak('हाँ');
+  const afterPayment = await state();
+  const payment = afterPayment.payments.find((p) => !before.payments.some((old) => old.id === p.id));
+  const yesterday = before.entries.find((e) => e.contractorId === 'c_ramesh');
+  assert.equal(payment.date, yesterday.date);
+  assert.equal(payment.amountPaise, 100025);
+
+  await speak('Kal 650 nahi 600 tha');
+  assert.equal((await state()).entries.find((e) => e.id === yesterday.id).ratePaise, 65000);
+  await speak('हाँ');
+  const revised = (await state()).entries.find((e) => e.id === yesterday.id);
+  assert.equal(revised.ratePaise, 60000);
+  assert.equal(revised.revisions.at(-1).from, 65000);
+
+  await speak('Aaj Ramesh ke yahan full din, 2.5 ghante overtime, 650 tay, 200 kharchi mili');
+  assert.match(element('say').textContent, /रमेश.*2\.5 घंटे.*200 रुपये/);
+  assert.equal((await state()).entries.length, before.entries.length);
+  await speak('haan');
+  const entries = (await state()).entries;
+  const work = entries.find((e) => e.contractorId === 'c_ramesh' && e.date === before.today);
+  assert.equal(work.otHours, 2.5);
+  assert.equal(work.advancePaise, 20000);
+  assert.equal(work.earnedPaise, 85313);
 });

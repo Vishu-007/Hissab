@@ -2,7 +2,7 @@
 
 **Build for Bharat · Theme: Livelihoods and small business**
 
-Migrant construction workers in Indian cities agree wages verbally with a *thekedar* (labour contractor) and have no record of their own. On payday it is the contractor's notebook against the worker's memory. Hisaab lets a worker like Raju (26, from Gaya, working in Whitefield, Bengaluru, Class 5 education) **speak one sentence each evening in Hindi or Hinglish**. The app keeps an exact running balance per contractor, reads it back aloud, and turns his own dated records into an **English + Kannada wage-claim sheet** for a builder or labour helpline.
+Migrant construction workers in Indian cities agree wages verbally with a *thekedar* (labour contractor) and often have no record of their own. On payday it is the contractor's notebook against the worker's memory. Hisaab lets a worker like Raju (26, from Gaya, working in Whitefield, Bengaluru, Class 5 education) **speak one sentence each evening in Hindi or Hinglish**. The app keeps a running balance per contractor, reads it back aloud, and turns his dated records into a **worker-maintained wage statement with English and Kannada labels** for a builder or labour helpline.
 
 ## Run it (one command, no keys)
 
@@ -22,13 +22,14 @@ Hold the big mic button and speak, or tap a "Try saying" chip to simulate speech
 
 | Say | What happens |
 |---|---|
-| आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली | Logs the day, reads back the entry and Ramesh's new balance |
-| कल 650 नहीं 600 था | Corrects yesterday's rate; the old value is kept in the entry's history |
+| आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2.5 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली | Reads back the overtime and advance. Say “हाँ” to log the day and hear Ramesh's new balance. |
+| कल 650 नहीं 600 था | Reads back yesterday's correction. Say “हाँ” to apply it and keep the previous value in the entry history. |
 | रमेश पे कितना बाकी है? | Speaks days worked, total earned, received and balance |
-| आज किशोर ठेकेदार के यहाँ आधा दिन | New contractor, so it asks one question: "रोज़ का कितना तय हुआ?" |
-| Ramesh ke yahan full din 1200 tay | Rate is far from Ramesh's usual ₹650, so it asks "1200 सही है?" before saving |
-| Suresh ne 1000 diye | Records a payment received |
-| complaint ke liye hisaab bhejo | Opens the English + Kannada claim sheet (printable / Save as PDF) |
+| आज किशोर ठेकेदार के यहाँ आधा दिन | Asks for the daily rate, then reads back the draft for confirmation. |
+| Ramesh ke yahan full din 1200 tay | Reads the draft and compares ₹1,200 with Ramesh's usual ₹650 before saving. If you already logged Ramesh today, it also asks about the duplicate. |
+| Suresh ne 1000 diye | Reads back the contractor and payment amount. Say “हाँ” to save, or “नहीं” to cancel. |
+| Ramesh ne aaj 1000 nahi diye | Leaves the ledger as it is and asks you to restate the work done or money received. |
+| complaint ke liye hisaab bhejo | Opens the wage statement (printable / Save as PDF). |
 | galat hai, hata do | Reads back the most recent entry or payment and asks "यह हटाऊँ?"; on "हाँ" it stops counting it (kept in history, shown struck through). Narrow it with a day or name: "कल का रमेश वाला हटाओ" |
 | वापस लाओ | Brings back the most recent removal after confirming; warns first if that day has since been logged again |
 
@@ -39,12 +40,12 @@ The **🔒 रेट लॉक** button on a contractor tile records a 5-second 
 ## When things go wrong
 
 - **Noise / nothing heard:** "आवाज़ साफ़ नहीं आई, फिर से बोलिए". After two failures a **tap fallback** appears (contractor, then attendance, then save).
-- **Misheard numbers:** every amount is read back; a rate more than 30% off the contractor's usual rate needs a spoken "हाँ".
+- **Misheard numbers or names:** Hisaab confirms payments, corrections, advances, fractional overtime, new contractor names, approximate name matches, and rates more than 30% from a contractor's usual rate before saving.
 - **Misheard names:** contractor names are fuzzy-matched ("Rames", "रमेश जी" → Ramesh).
 - **Same day logged twice:** asks before adding a duplicate.
 - **Wrong entry saved anyway:** "galat hai, hata do" removes it after confirming; "वापस लाओ" undoes that. Nothing is erased: removed entries and payments stay in the record, are left out of every total, and are listed separately on the claim sheet.
 - **Unclear request:** "मैं हिसाब लिखता हूँ। आज का काम बताइए…"
-- **No internet:** the entry is queued on the phone (grey "बाद में जुड़ेगा" card) and synced automatically when back online.
+- **Connection drops after transcription:** the phone queues the parsed work entry for retry when the connection returns. Browser speech recognition may require internet to transcribe a new recording.
 - **Browser without speech recognition:** explains that Chrome is needed; a small "टाइप करें (testing)" box exists for judges.
 
 ## How it works
@@ -58,7 +59,7 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
 - **No AI does maths.** The parser only proposes fields; `lib/ledger.js` computes every rupee in integer paise. Overtime = agreed OT rate, or daily rate ÷ 8 per hour.
 - **Corrections are revisions**, never silent overwrites (`entry.revisions`). **Removals are reversible:** `removedAt` plus a `removalLog` of every remove/restore with its time and sentence.
 - **Evidence:** each spoken entry stores its original audio clip (MediaRecorder), with the server time and the client time.
-- **Minimum wage check:** days below `MIN_WAGE_DAILY_INR` (default ₹899/day, from Karnataka's May 2026 notification for unskilled work in Bengaluru: ₹23,376/month ÷ 26) are flagged on the claim sheet.
+- **Illustrative wage comparison:** the statement flags entries with a daily rate below `MIN_WAGE_DAILY_INR` (demo default ₹899/day). The applicable rate depends on the worker's category, location, and work date.
 
 | Path | What it is |
 |---|---|
@@ -68,14 +69,14 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
 | `lib/ledger.js` | Deterministic money maths, revisions, validation |
 | `lib/claim.js` | English + Kannada claim sheet |
 | `lib/seed.js` | Demo data: 10 days, two contractors, one underpaid week |
-| `test/` | 32 tests for the parser, ledger, claim sheet and API (`npm test`) |
+| `test/` | Parser, ledger, wage statement, and API tests (`npm test`) |
 
 ## Optional keys (`.env.example`)
 
 | Variable | Effect if set | If not set |
 |---|---|---|
 | `SARVAM_API_KEY` | `/api/stt` uses Sarvam AI speech-to-text (22 Indian languages, code-mixing) | Browser's built-in Hindi recognition; `/api/stt` returns "key not set" |
-| `MIN_WAGE_DAILY_INR` | Minimum-wage threshold for the claim sheet | 899 |
+| `MIN_WAGE_DAILY_INR` | Illustrative daily rate for comparison on the wage statement | 899 |
 
 ## API
 
@@ -83,4 +84,4 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
 
 ## Limits of this prototype
 
-Single worker, JSON-file storage, Hindi/Hinglish rule-based parsing (Bhojpuri-accented Hindi works through Chrome's Hindi recognition; full Bhojpuri is future work), Kannada labels are fixed translations that should be reviewed by a native speaker. A voice log is supporting evidence, not a legal contract.
+The prototype uses a single shared worker ledger and JSON-file storage. Use synthetic records and sample audio on a public demo. Speech parsing covers Hindi and Hinglish, with performance on Bhojpuri-accented speech still to be tested. The fixed Kannada labels need review by a native speaker.

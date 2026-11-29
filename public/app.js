@@ -14,8 +14,9 @@
   const QUEUE_KEY = 'hisaab_offline_queue';
 
   // ---------- money + words ----------
-  const rupees = (p) => Math.round(p / 100);
-  const inr = (p) => '₹' + rupees(p).toLocaleString('en-IN');
+  const rupees = (p) => p / 100;
+  const paise = (r) => Math.round(r * 100);
+  const inr = (p) => '₹' + rupees(p).toLocaleString('en-IN', { maximumFractionDigits: 2 });
   const hiName = (c) => (c && (c.nameHi || c.name)) || '';
   const contractorById = (id) => S.data.contractors.find((c) => c.id === id);
   const visibleContractors = () => S.data.contractors.filter((c) => !c.hidden);
@@ -57,6 +58,10 @@
     });
   }
   const ask = (text) => say(text, 'ask');
+  function confirmChange(prompt, approve, decline = () => say('ठीक है, हिसाब नहीं बदला।')) {
+    S.pending = { kind: 'confirm', what: 'change', prompt, approve, decline };
+    return ask(prompt);
+  }
 
   // ---------- server ----------
   async function api(method, url, body) {
@@ -99,13 +104,15 @@
     const r = P.parse(text, { contractors: S.data.contractors });
     switch (r.intent) {
       case 'LOG_WORK': return startLog(r.fields, text);
-      case 'EDIT_ENTRY': return editEntry(r.fields, text);
+      case 'EDIT_ENTRY': return askEdit(r.fields, text);
       case 'QUERY_BALANCE': return tellBalance(r.fields.contractor);
-      case 'PAYMENT': return recordPayment(r.fields, text);
+      case 'PAYMENT': return askPayment(r.fields, text);
       case 'EXPORT_COMPLAINT': return exportClaim(r.fields.contractor);
       case 'EXPORT_SHARE': return shareSummary(r.fields.contractor);
       case 'REMOVE': return askRemove(r.fields, text);
       case 'RESTORE': return askRestore(r.fields, text);
+      case 'CLARIFY_NEGATION':
+        return say('कोई हिसाब नहीं बदला। जो काम किया या जो पैसे मिले, वही फिर से बोलिए।', 'err');
       default:
         return say('मैं हिसाब लिखता हूँ। आज का काम बताइए, जैसे: आज रमेश की साइट पे पूरी हाज़िरी, 650 तय हुआ।', 'err');
     }
@@ -133,18 +140,28 @@
     if (!d.contractor) { S.pending = { kind: 'slot', slot: 'contractor', draft: d }; return ask('किस ठेकेदार के साथ काम किया?'); }
     const known = d.contractor.id ? contractorById(d.contractor.id) : null;
     if (d.wage === null && !known) { S.pending = { kind: 'slot', slot: 'wage', draft: d }; return ask(`${d.contractor.name} के साथ रोज़ का कितना तय हुआ?`); }
-    if (d.overtimeMentioned && !d.otHours) { S.pending = { kind: 'slot', slot: 'otHours', draft: d }; return ask('कितने घंटे ओवरटाइम किया?'); }
-    if (known && d.wage !== null && !d.wageChecked) {
-      const rate = rupees(known.ratePaise);
-      if (Math.abs(d.wage - rate) / rate > 0.3) {
-        S.pending = { kind: 'confirm', what: 'wage', draft: d };
-        return ask(`आपने ${d.wage} बोला, पर ${hiName(known)} का रेट ${rate} है। ${d.wage} सही है?`);
-      }
-    }
+    if (d.wage !== null && paise(d.wage) <= 0) { S.pending = { kind: 'slot', slot: 'wage', draft: d }; return ask('सही रकम बोलिए।'); }
+    if (d.overtimeMentioned && d.otHours === null) { S.pending = { kind: 'slot', slot: 'otHours', draft: d }; return ask('कितने घंटे ओवरटाइम किया?'); }
     const date = d.day === 'yesterday' ? isoOffset(-1) : S.data.today;
     if (known && !d.dupChecked && activeEntries().some((e) => e.contractorId === known.id && e.date === date)) {
       S.pending = { kind: 'confirm', what: 'duplicate', draft: d };
       return ask(`${dayWord(date)} का ${hiName(known)} का हिसाब पहले से है। फिर भी जोड़ूँ?`);
+    }
+    const usualRate = known ? rupees(known.ratePaise) : null;
+    const unusualRate = usualRate !== null && d.wage !== null && Math.abs(d.wage - usualRate) / usualRate > 0.3;
+    if (!known || d.contractor.fuzzy || d.advance > 0 || (d.otHours !== null && !Number.isInteger(d.otHours)) || unusualRate) {
+      let summary = `${dayWord(date)} ${hiName(known || d.contractor)} के यहाँ ${attWord(d.attendance)}, रेट ${d.wage ?? usualRate} रुपये`;
+      if (d.otHours) summary += `, ओवरटाइम ${d.otHours} घंटे`;
+      if (d.advance) summary += `, खर्ची ${d.advance} रुपये`;
+      if (unusualRate) summary += `। आम रेट ${usualRate} रुपये है`;
+      return confirmChange(`${summary}। सही है, लिख दूँ?`, (answer) => {
+        d.transcript += ` → ${answer}`;
+        return saveLog(d, date, known);
+      }, () => {
+        if (!unusualRate) return say('ठीक है, नहीं लिखा। सही हिसाब फिर से बोलिए।');
+        S.pending = { kind: 'slot', slot: 'wage', draft: d };
+        return ask('सही रकम बोलिए।');
+      });
     }
     return saveLog(d, date, known);
   }
@@ -155,8 +172,8 @@
       contractorId: known ? known.id : null,
       contractorName: known ? known.name : d.contractor.name,
       date, attendance: d.attendance, otHours: d.otHours || 0,
-      ratePaise: d.wage !== null ? d.wage * 100 : undefined,
-      advancePaise: (d.advance || 0) * 100,
+      ratePaise: d.wage !== null ? paise(d.wage) : undefined,
+      advancePaise: paise(d.advance || 0),
       transcript: d.transcript,
       audioBase64: d.audio && d.audio.base64, audioMime: d.audio && d.audio.mime,
       recordedAt: new Date().toISOString(),
@@ -178,6 +195,12 @@
 
   function continuePending(text) {
     const p = S.pending;
+    if (p.what === 'change') {
+      const answer = P.parseYesNo(text);
+      if (!answer) return ask(`${p.prompt} हाँ या ना बोलिए।`);
+      S.pending = null;
+      return answer === 'yes' ? p.approve(text) : p.decline();
+    }
     if (p.kind === 'confirm' && (p.what === 'remove' || p.what === 'restore')) {
       const yn = P.parseYesNo(text);
       if (!yn) return ask('हाँ या ना बोलिए।');
@@ -191,25 +214,20 @@
       return say('ठीक है, यह हिसाब नहीं लिखा।');
     }
     const d = p.draft;
-    d.transcript = `${d.transcript} → ${text}`;   // keep the whole exchange as the record
     if (p.kind === 'confirm') {
       const yn = P.parseYesNo(text);
       if (!yn) return ask('हाँ या ना बोलिए।');
-      if (p.what === 'wage') {
-        if (yn === 'yes') { d.wageChecked = true; S.pending = null; return nextStep(d); }
-        S.pending = { kind: 'slot', slot: 'wage', draft: d };
-        return ask('सही रकम बोलिए।');
-      }
-      if (p.what === 'duplicate') {
-        S.pending = null;
-        if (yn === 'yes') { d.dupChecked = true; return nextStep(d); }
-        return say('ठीक है, नहीं जोड़ा।');
-      }
+      S.pending = null;
+      if (yn === 'no') return say('ठीक है, नहीं जोड़ा।');
+      d.transcript += ` → ${text}`;
+      d.dupChecked = true;
+      return nextStep(d);
     }
     if (p.kind === 'slot') {
       const tokens = P.tokenize(text);
       const nums = tokens.filter((t) => /^\d+(\.\d+)?$/.test(t)).map(Number);
       if (p.slot === 'contractor') {
+        if (P.isNegated(tokens)) return ask('सही ठेकेदार का नाम बोलिए।');
         const found = P.findContractor(tokens, S.data.contractors);
         if (found) d.contractor = found;
         else {
@@ -218,23 +236,33 @@
           d.contractor = { id: null, name: /^[a-z]/.test(word) ? word[0].toUpperCase() + word.slice(1) : word, known: false };
         }
       } else if (p.slot === 'wage') {
-        if (!nums.length) return ask('रकम समझ नहीं आई। जैसे: 650 बोलिए।');
-        d.wage = nums[0]; d.wageChecked = false;
+        if (P.isNegated(tokens) || nums.length !== 1 || nums[0] <= 0) return ask('एक सही रकम बोलिए। जैसे: 650।');
+        d.wage = nums[0];
       } else if (p.slot === 'otHours') {
-        if (!nums.length) return ask('कितने घंटे? जैसे: 2 घंटे।');
+        if (P.isNegated(tokens) || nums.length !== 1 || nums[0] > 12) return ask('कितने घंटे? जैसे: 2 घंटे।');
         d.otHours = nums[0];
       }
+      d.transcript += ` → ${text}`;
       S.pending = null;
       return nextStep(d);
     }
   }
 
-  async function editEntry(f, transcript) {
+  function askEdit(f, transcript) {
     const date = f.day === 'yesterday' ? isoOffset(-1) : S.data.today;
-    let target = activeEntries().find((e) => e.date === date && (!f.contractor || e.contractorId === f.contractor.id));
-    if (!target && f.day !== 'yesterday' && !f.contractor) target = activeEntries()[0];
-    if (!target) return say(`${dayWord(date)} का कोई हिसाब नहीं मिला।`, 'err');
-    const label = f.field === 'advance' ? 'खर्ची' : f.field === 'otHours' ? 'ओवरटाइम' : 'रेट';
+    const fields = { advance: ['advancePaise', 'खर्ची'], otHours: ['otHours', 'ओवरटाइम'], wage: ['ratePaise', 'रेट'] };
+    const [key, label] = fields[f.field];
+    const expected = key.endsWith('Paise') ? paise(f.from) : f.from;
+    const matches = activeEntries().filter((e) => e.date === date && e[key] === expected && (!f.contractor || e.contractorId === f.contractor.id));
+    if (!matches.length) return say(`${dayWord(date)} का ${label} ${f.from} वाला हिसाब नहीं मिला।`, 'err');
+    if (matches.length > 1) return say('इस रकम के एक से ज़्यादा हिसाब हैं। ठेकेदार का नाम लेकर फिर से बोलिए, या नीचे हिसाब देखिए।', 'err');
+    const [target] = matches;
+    const c = contractorById(target.contractorId);
+    return confirmChange(`${dayWord(date)} ${hiName(c)} का ${label} ${f.from} से ${f.to} कर दूँ?`,
+      (answer) => editEntry(target, f, label, `${transcript} → ${answer}`));
+  }
+
+  async function editEntry(target, f, label, transcript) {
     let res;
     try {
       res = await api('POST', '/api/entries/revise', { entryId: target.id, field: f.field, value: f.to, transcript });
@@ -259,11 +287,19 @@
     return say(`${parts.join(', ')}। कुल ${rupees(total)} रुपये बाकी।`, 'ok');
   }
 
-  async function recordPayment(f, transcript) {
+  function askPayment(f, transcript) {
     if (!f.contractor || !f.contractor.id) return ask('किस ठेकेदार ने पैसे दिए? नाम के साथ बोलिए।');
+    if (paise(f.amount) <= 0) return say('मिली हुई रकम फिर से बोलिए।', 'err');
+    const c = contractorById(f.contractor.id);
+    const date = f.day === 'yesterday' ? isoOffset(-1) : S.data.today;
+    return confirmChange(`${dayWord(date)} ${hiName(c)} से ${f.amount} रुपये मिले। सही है, लिख दूँ?`,
+      (answer) => recordPayment(f, date, `${transcript} → ${answer}`));
+  }
+
+  async function recordPayment(f, date, transcript) {
     let res;
     try {
-      res = await api('POST', '/api/payments', { contractorId: f.contractor.id, amountPaise: f.amount * 100, transcript });
+      res = await api('POST', '/api/payments', { contractorId: f.contractor.id, amountPaise: paise(f.amount), date, transcript });
     } catch (e) {
       return say(e.status ? 'पैसे नहीं लिख सका। ठेकेदार का नाम और रकम फिर से बोलिए।' : 'सर्वर से नहीं जुड़ पाया। थोड़ी देर बाद फिर बोलिए।', 'err');
     }
@@ -280,7 +316,7 @@
   function exportClaim(fc) {
     const c = pickContractor(fc);
     window.open('/claim/' + encodeURIComponent(c.id), '_blank');
-    return say(`${hiName(c)} की शिकायत का हिसाब कन्नड़ और अंग्रेज़ी में तैयार है। ${rupees(c.summary.balance)} रुपये बाकी।`, 'ok');
+    return say(`${hiName(c)} के साथ काम और मज़दूरी का हिसाब कन्नड़ और अंग्रेज़ी में तैयार है। ${rupees(c.summary.balance)} रुपये बाकी।`, 'ok');
   }
 
   async function shareSummary(fc) {
@@ -538,11 +574,11 @@
       <div class="tile" style="--c:${c.color || '#888'}">
         <div class="name">${c.nameHi || c.name} <small>${c.name}${c.rateLock ? ' · 🔒' : ''}</small></div>
         <div class="bal">${inr(c.summary.balance)}</div>
-        <div class="meta">${c.summary.days} दिन · रेट ${inr(c.ratePaise)}/दिन${c.ratePaise < d.minWageDailyPaise ? ' · ⚠ न्यूनतम से कम' : ''}</div>
+        <div class="meta">${c.summary.days} दिन · रेट ${inr(c.ratePaise)}/दिन${c.ratePaise < d.minWageDailyPaise ? ' · ⚠ उदाहरण के रेट से कम' : ''}</div>
         <div class="actions">
           ${c.rateLock && c.rateLock.audioFile ? `<button class="btn" data-play="${c.rateLock.audioFile}">▶ रेट</button>` : ''}
           <button class="btn" data-lock="${c.id}">🔒 रेट लॉक</button>
-          <button class="btn" data-claim="${c.id}">📄 शिकायत शीट</button>
+          <button class="btn" data-claim="${c.id}">📄 मज़दूरी का हिसाब</button>
         </div>
       </div>`).join('');
     const pending = queued.map((q) => `<div class="entry pending"><div class="bar"></div><div><div class="line1">${q.contractorName || ''} · ${attWord(q.attendance)}</div><div class="line2">बाद में जुड़ेगा · waiting for internet</div></div><div class="amt">…</div></div>`).join('');
@@ -578,7 +614,7 @@
   }
 
   const EXAMPLES = [
-    'आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली',
+    'आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2.5 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली',
     'कल 650 नहीं 600 था',
     'रमेश पे कितना बाकी है?',
     'Suresh ne 1000 diye',

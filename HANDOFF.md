@@ -97,14 +97,13 @@ Env (all optional, see `.env.example`): `SARVAM_API_KEY` (enables `/api/stt` via
 
 | Time | Show |
 |---|---|
-| 0:00–0:20 | Problem: Raju, verbal wages, payday disputes. One line on screen: "87% of construction labourers in 6 cities paid below minimum wage (Projecthero data)". |
-| 0:20–0:50 | Hold mic, say: "आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली". Let the Hindi readback play. Point at the updated tile. |
-| 0:50–1:10 | Correction: "कल 650 नहीं 600 था" → readback, "✎ सुधारा" on entry. |
-| 1:10–1:35 | New contractor: "आज किशोर ठेकेदार के यहाँ आधा दिन" → app asks rate → answer "सात सौ". |
-| 1:35–1:55 | Misheard number guard: "Suresh ke yahan aaj full din 1200 tay" → "1200 सही है?" → "नहीं" → "600". (Don't use Ramesh + "kal"/"aaj" here: those days already have entries, so a duplicate-day question is added.) |
-| 1:55–2:15 | "रमेश पे कितना बाकी है?" → spoken balance. Play an entry's ▶ recording (evidence). |
-| 2:15–2:40 | "complaint ke liye hisaab bhejo" → English + Kannada claim sheet, minimum-wage flags. |
-| 2:40–3:00 | Noise → tap fallback; works with no API keys; offline queue; close on impact line. |
+| 0:00–0:20 | Introduce Raju, verbally agreed wages and why the worker needs a record at payday. |
+| 0:20–0:55 | On Chrome for Android, start with synthetic demo data and use the real mic. Say “आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और ढाई घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली”. Let the Hindi readback play, then say “हाँ” and show the updated balance. |
+| 0:55–1:20 | Say “कल 650 नहीं 600 था”, confirm the old and new amount aloud, and show the revised entry. |
+| 1:20–1:45 | Say “Ramesh ne aaj 1000 nahi diye”. Let Hisaab ask for clarification and show the balance stays the same. |
+| 1:45–2:10 | Ask “रमेश पे कितना बाकी है?” Let the spoken balance play. |
+| 2:10–2:40 | Say “Ramesh ka complaint ke liye hisaab bhejo” and show the dated wage statement and its Kannada labels. Describe the wage comparison as illustrative. |
+| 2:40–3:00 | Close on the first pilot and what the team will measure. Include any user-test results with the sample size and participant profile. |
 
 ## 9. Pitch deck — outline and facts
 
@@ -115,10 +114,10 @@ Slides (text-heavy, ~8–10 slides): Title · Problem · Solution & voice flow �
 - Projecthero data, 6 cities (Delhi, Mumbai, Bengaluru, Hyderabad, Chennai, Pune): on average 87% of construction labourers paid below minimum wage. Source: theconstructionindex.co.uk.
 - Bengaluru Metro workers reported 5 months of unpaid wages (The News Minute).
 - Delhi migrant construction workers often not paid full wages until work completes (SOAS CDPR Development Viewpoint 80, 2014).
-- Karnataka minimum wage notification 22 May 2026: ₹23,376/month minimum for unskilled workers in Bengaluru (The South First; DLA Piper).
+- The prototype uses ₹899/day as an illustrative comparison. Verify the applicable rate by worker category, location and work date before making a statutory claim.
 - Sarvam AI speech-to-text supports 22 Indian languages with code-mixing (sarvam.ai).
 
-**Dependencies & risks slide must say:** browser speech (free, Chrome-only, accuracy varies with noise/accent) → mitigations: readback + confirmation, tap fallback, optional Sarvam; Sarvam (paid per minute; if costly or down → fall back to browser STT, app keeps working); no LLM required for core flow; data stored by us (privacy, private by default). Main product risk: contractor retaliation → private by default, disputes routed via NGOs/helplines. Voice log = supporting evidence, not a legal contract.
+**Dependencies and risks.** Browser speech defaults to Chrome. Noise and accent can affect transcription, so Hisaab reads back sensitive entries, asks for confirmation and offers tap entry. Sarvam is an optional transcription provider. The phone can retry a parsed work entry after reconnecting. The public demo uses a shared ledger and should use synthetic records and sample audio. A worker pilot needs private ledgers, consent for audio and a way to get help from an NGO or helpline.
 
 **Launch plan (consistent with Activity 3):** 3-month pilot with a labour NGO / migrant helpline in Whitefield, 1,000 workers; onboarding at labour nakas and site camps via a 30-second demo; WhatsApp share drives word of mouth; then builders/EPC firms (principal employers are liable under the Contract Labour Act when contractors default) and state migrant resource centres; free for workers. Pilot targets: ≥60% log 4+ days/week by week 4; median log time <15 s; ≥90% amounts correct at readback; ≥₹800 recovered per active worker per month; ≥50% of claim-sheet disputes resolved within 30 days.
 

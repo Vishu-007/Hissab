@@ -37,6 +37,24 @@ test('understands half day and dedh haziri', () => {
 test('fuzzy-matches a misheard contractor name', () => {
   const r = p('Rames ji ke yahan full din 650');
   assert.equal(r.fields.contractor.id, 'c_ramesh');
+  assert.equal(r.fields.contractor.fuzzy, true);
+  const similar = [...contractors, { id: 'c_rames', name: 'Rames' }];
+  assert.equal(parse('Rames ke yahan full din', { contractors: similar }).fields.contractor.id, 'c_rames');
+});
+
+test('preserves fractional overtime and keeps grouped money amounts intact', () => {
+  for (const hours of ['2.5', '२.५', '2,5', 'ढाई', 'dhai']) {
+    const r = p(`Aaj Ramesh ke yahan full haziri, ${hours} ghante overtime, 650 tay, 200 kharchi mili.`);
+    assert.equal(r.intent, 'LOG_WORK', hours);
+    assert.equal(r.fields.otHours, 2.5, hours);
+    assert.equal(r.fields.attendance, 1, hours);
+    assert.equal(r.fields.wage, 650, hours);
+    assert.equal(r.fields.advance, 200, hours);
+  }
+  assert.equal(p('Ramesh ne ₹2,400.50 diye.').fields.amount, 2400.5);
+  assert.equal(p('Ramesh ke yahan do ghante overtime').fields.otHours, 2);
+  assert.equal(p('Ramesh ke yahan aadha din, dedh ghante overtime').fields.otHours, 1.5);
+  assert.equal(p('Ramesh ke yahan full din aur overtime').fields.otHours, null);
 });
 
 test('new contractor without a wage asks for the wage', () => {
@@ -75,6 +93,21 @@ test('payment received', () => {
   assert.equal(r.intent, 'PAYMENT');
   assert.equal(r.fields.amount, 1000);
   assert.equal(r.fields.contractor.id, 'c_suresh');
+  assert.equal(p('Kal Suresh ne 1000 diye').fields.day, 'yesterday');
+});
+
+test('negated work and payments ask for clarification without proposing a write', () => {
+  for (const s of [
+    'Ramesh ne aaj 1000 nahi diye',
+    'आज रमेश ने १००० रुपये नहीं दिए',
+    'Suresh ne mujhe 500 nahi diye, 200 kharchi bhi nahi mili',
+    'Aaj Ramesh ke yahan kaam nahi kiya',
+    'Aaj Ramesh ke yahan aadha din kaam kiya, 650 rate tha, 200 advance nahi mila',
+    'Kal 650 nahi tha',
+    'Kal ka Ramesh wala mat hatao',
+  ]) assert.equal(p(s).intent, 'CLARIFY_NEGATION', s);
+  assert.equal(p('Kal 2.5 ghante nahi 3 ghante tha').fields.from, 2.5);
+  assert.equal(p('Kal 2.5 ghante nahi 3 ghante tha').fields.field, 'otHours');
 });
 
 test('exports', () => {
@@ -100,6 +133,7 @@ test('yes / no', () => {
   assert.equal(parseYesNo('nahi'), 'no');
   assert.equal(parseYesNo('नहीं'), 'no');
   assert.equal(parseYesNo('pata nahi'), null);
+  assert.equal(parseYesNo('haan, 1000 nahi'), null);
 });
 
 test('remove: "galat hai, hata do" and narrowed forms', () => {

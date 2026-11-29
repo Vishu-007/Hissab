@@ -51,6 +51,9 @@
     sattar: 70, सत्तर: 70, assi: 80, अस्सी: 80, nabbe: 90, नब्बे: 90,
   };
   const MULT = { sau: 100, सौ: 100, hazaar: 1000, hazar: 1000, हज़ार: 1000, हजार: 1000 };
+  const CORRECTION_NEGATION = ['nahi', 'nahin', 'nai', 'nhi', 'नहीं', 'नही'];
+  const NEGATION = [...CORRECTION_NEGATION, 'mat', 'मत', 'not', 'no', 'never'];
+  const SPOKEN_HOURS = { do: 2, dhai: 2.5, 'ढाई': 2.5, dedh: 1.5, derh: 1.5, 'डेढ': 1.5, aadha: 0.5, adha: 0.5, 'आधा': 0.5 };
 
   const DEVANAGARI_DIGITS = '०१२३४५६७८९';
 
@@ -63,9 +66,10 @@
   function normalize(text) {
     let t = fold(String(text || '').toLowerCase());
     t = t.replace(/[०-९]/g, (d) => String(DEVANAGARI_DIGITS.indexOf(d)));
-    t = t.replace(/(\d),(?=\d)/g, '$1');            // 2,400 -> 2400
-    t = t.replace(/₹\s*/g, ' ').replace(/rs\.?\s*/g, ' ').replace(/रुपये|रुपए|rupaye|rupees?/g, ' ');
-    t = t.replace(/[।|,.!?;:"“”'()]/g, ' ');
+    t = t.replace(/\b\d{1,3}(?:,\d{2})*,\d{3}\b/g, (n) => n.replace(/,/g, ''));
+    t = t.replace(/(\d),(?=\d)/g, '$1.');         // 2,5 -> 2.5
+    t = t.replace(/₹\s*/g, ' ').replace(/\brs\.?(?=\s|\d)/g, ' ').replace(/रुपये|रुपए|rupaye|rupees?/g, ' ');
+    t = t.replace(/[।|,!?;:"“”'()]/g, ' ').replace(/(?<!\d)\.|\.(?!\d)/g, ' ');
     return t.replace(/\s+/g, ' ').trim();
   }
 
@@ -87,11 +91,16 @@
   }
 
   function tokenize(text) {
-    return wordsToDigits(normalize(text).split(' ').filter(Boolean));
+    const tokens = normalize(text).split(' ').filter(Boolean);
+    return wordsToDigits(tokens.map((token, i) => (
+      Object.hasOwn(SPOKEN_HOURS, token) && WORDS.hours.includes(tokens[i + 1])
+        ? String(SPOKEN_HOURS[token]) : token
+    )));
   }
 
   const has = (tokens, list) => tokens.some((t) => list.includes(t));
   const isNum = (t) => /^\d+(\.\d+)?$/.test(t);
+  const isNegated = (tokens) => has(tokens, NEGATION);
 
   function levenshtein(a, b) {
     const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
@@ -107,15 +116,15 @@
   // Find a known contractor ("Rames", "रमेश जी" -> Ramesh) or a new name
   // that sits right before a contractor word ("Kishore thekedar").
   function findContractor(tokens, contractors) {
-    for (const tok of tokens) {
-      for (const c of contractors || []) {
-        const names = [c.name.toLowerCase(), fold((c.nameHi || '').toLowerCase())].filter(Boolean);
-        for (const n of names) {
-          if (tok === n) return { id: c.id, name: c.name, known: true };
-          if (n.length >= 4 && tok.length >= 3 && levenshtein(tok, n) <= 1) return { id: c.id, name: c.name, known: true };
-        }
-      }
-    }
+    const names = (contractors || []).map((c) => ({
+      contractor: { id: c.id, name: c.name, known: true },
+      aliases: [fold(c.name.toLowerCase()), fold((c.nameHi || '').toLowerCase())].filter(Boolean),
+    }));
+    const exact = names.filter(({ aliases }) => aliases.some((n) => tokens.includes(n)));
+    if (exact.length) return exact.length === 1 ? exact[0].contractor : null;
+    const fuzzy = names.filter(({ aliases }) => aliases.some((n) => n.length >= 4
+      && tokens.some((t) => t.length >= 3 && levenshtein(t, n) === 1)));
+    if (fuzzy.length) return fuzzy.length === 1 ? { ...fuzzy[0].contractor, fuzzy: true } : null;
     for (let i = 1; i < tokens.length; i++) {
       if (WORDS.contractor.includes(tokens[i]) && !isNum(tokens[i - 1]) && !Object.values(WORDS).flat().includes(tokens[i - 1])) {
         const raw = tokens[i - 1];
@@ -162,14 +171,14 @@
     if (!t) return null;
     const first = t.split(' ').slice(0, 2).join(' ');
     if (WORDS.no.some((w) => first === w || first.startsWith(w + ' '))) return 'no';
-    if (WORDS.yes.some((w) => first === w || first.startsWith(w + ' '))) return 'yes';
+    if (!isNegated(t.split(' ')) && WORDS.yes.some((w) => first === w || first.startsWith(w + ' '))) return 'yes';
     return null;
   }
 
   /**
    * parse(text, { contractors }) -> { intent, fields, missing, tokens }
    * intents: LOG_WORK, EDIT_ENTRY, QUERY_BALANCE, PAYMENT, EXPORT_COMPLAINT,
-   *          EXPORT_SHARE, REMOVE, RESTORE, UNKNOWN
+   *          EXPORT_SHARE, REMOVE, RESTORE, CLARIFY_NEGATION, UNKNOWN
    */
   function parse(text, ctx) {
     const contractors = (ctx && ctx.contractors) || [];
@@ -193,15 +202,19 @@
     // most recent match and always confirms first.
     const isRestore = has(tokens, WORDS.undo) || (has(tokens, WORDS.back) && has(tokens, WORDS.restoreVerb));
     if (isRestore || has(tokens, WORDS.remove)) {
+      if (isNegated(tokens)) return { ...base, intent: 'CLARIFY_NEGATION' };
       const target = has(tokens, WORDS.paid) || has(tokens, WORDS.money) ? 'payment' : (attendanceOf(tokens) !== null || has(tokens, WORDS.wage) ? 'entry' : null);
       const which = { day: has(tokens, WORDS.yesterday) ? 'yesterday' : has(tokens, WORDS.today) ? 'today' : null, contractor, target };
       return { ...base, intent: isRestore ? 'RESTORE' : 'REMOVE', fields: which };
     }
 
     // "Kal 650 nahi 600 tha" -> correction from 650 to 600
-    if (has(tokens, WORDS.no) && has(tokens, WORDS.was) && nums.numbers.length >= 1) {
-      const to = nums.numbers[nums.numbers.length - 1];
-      const from = nums.numbers.length >= 2 ? nums.numbers[0] : null;
+    const negation = tokens.findIndex((t) => CORRECTION_NEGATION.includes(t));
+    if (negation > 0 && tokens.filter((t) => NEGATION.includes(t)).length === 1
+      && nums.numbers.length === 2 && tokens.slice(0, negation).some(isNum)
+      && isNum(tokens[negation + 1]) && has(tokens.slice(negation + 2), WORDS.was)
+      && !has(tokens, WORDS.paid)) {
+      const [from, to] = nums.numbers;
       const field = has(tokens, WORDS.advance) ? 'advance' : has(tokens, WORDS.hours) ? 'otHours' : 'wage';
       return { ...base, intent: 'EDIT_ENTRY', fields: { day: has(tokens, WORDS.today) ? 'today' : day, field, from, to, contractor } };
     }
@@ -210,21 +223,24 @@
       return { ...base, intent: 'QUERY_BALANCE', fields: { contractor } };
     }
 
+    if (isNegated(tokens)) return { ...base, intent: 'CLARIFY_NEGATION' };
+
     if (nums.payment !== null && !has(tokens, WORDS.advance) && attendanceOf(tokens) === null) {
       const missing = contractor ? [] : ['contractor'];
-      return { ...base, intent: 'PAYMENT', fields: { contractor, amount: nums.payment }, missing };
+      return { ...base, intent: 'PAYMENT', fields: { contractor, amount: nums.payment, day }, missing };
     }
 
     const attendance = attendanceOf(tokens);
     if (attendance !== null || nums.wage !== null || nums.otHours !== null || nums.advance !== null) {
+      const overtimeMentioned = has(tokens, WORDS.overtime);
       const fields = {
         contractor,
         day,
         attendance: attendance === null ? 1 : attendance,
-        otHours: nums.otHours || 0,
+        otHours: nums.otHours ?? (overtimeMentioned ? null : 0),
         wage: nums.wage,
         advance: nums.advance || 0,
-        overtimeMentioned: has(tokens, WORDS.overtime),
+        overtimeMentioned,
       };
       const missing = [];
       if (!contractor) missing.push('contractor');
@@ -235,5 +251,5 @@
     return base;
   }
 
-  return { parse, parseYesNo, normalize, tokenize, levenshtein, findContractor, classifyNumbers };
+  return { parse, parseYesNo, normalize, tokenize, isNegated, levenshtein, findContractor, classifyNumbers };
 });
