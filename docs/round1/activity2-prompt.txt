@@ -1,0 +1,26 @@
+Build Hisaab, a mobile-first voice wage diary web app (PWA) for migrant construction workers in Bengaluru. Zero typing: one giant hold-to-talk microphone button at the bottom centre, large ₹ numbers (minimum 18px) and icons above it.
+
+Your users and their languages:
+Semi-literate migrant construction workers from Bihar, UP and Jharkhand (demo user: Raju, 26, from Gaya, working in Whitefield, Bengaluru, Class 5 education, basic Android phone). They speak Hindi, Hinglish and Bhojpuri-accented Hindi, and use site words: haziri (attendance), aadha din (half day), dedh haziri (1.5 days), overtime, kharchi and peshgi (advance), thekedar (contractor). They do not read English or Kannada. All replies are spoken in simple Hindi and also shown as big numbers and icons.
+
+The voice flow, step by step:
+1. Evening log. At 8 PM the app plays a spoken nudge: "Raju bhai, aaj ka hisaab bolo." Raju holds the button and says: "Aaj Ramesh thekedar ki site pe full haziri aur 2 ghante overtime kiya, 650 tay hua, 200 kharchi mili." The app shows a new entry card (date, Ramesh, full day, 2h OT, ₹650, advance ₹200) and says: "Theek hai. Aaj ka 650 aur 2 ghanta overtime, kharchi 200. Ramesh pe ab 2,400 baaki."
+2. Missing details. If the contractor, attendance or agreed wage is missing, ask exactly one short question, e.g. "Kis thekedar ke saath kaam kiya?" or "Overtime ka rate kya tay hua tha?" Fill the answer into the same entry.
+3. Correction. Raju says "Kal 650 nahi 600 tha." The app updates yesterday's entry as a new revision (the old value stays in history) and says: "Kal ka 600 kar diya. Ramesh pe ab 2,350 baaki."
+4. New job rate lock. Raju taps "Naya Kaam" and records a 5-second clip with the contractor ("650 rozana pakka na?" / "Haan"). The app pins it to that contractor's tile and says: "Ramesh ka rate 650 rozana save ho gaya."
+5. Balance query. Raju asks "Ramesh pe kitna baaki hai?" The app says: "Ramesh ne 12 din ka 7,800 dena hai, 1,400 advance diya, 6,400 baaki." It shows the contractor tile with each day's entry and a play button for each original recording.
+6. Share. "Hisaab bhejo" creates a Hindi voice-note summary and a simple proof webpage, shared via the Web Share API (WhatsApp/SMS). "Complaint ke liye hisaab bhejo" creates a date-wise English and Kannada wage-claim sheet that flags any day below Karnataka's minimum wage for construction work and links to the original recordings.
+
+When things go wrong:
+- Noise (machines, traffic): if speech-to-text confidence is low or the audio is mostly noise, say "Aawaz saaf nahi aayi, phir se boliye" and keep the recording. After two failures, offer a big-button fallback: tap the contractor tile, then tap the wage amount the app reads out.
+- Accents and mixed languages: use Sarvam AI Saaras speech-to-text with code-mixed output, plus a custom vocabulary of site words and the contractor names Raju has used before. Fuzzy-match names ("Rames", "Ramesh ji" to Ramesh).
+- Misheard numbers: always read back amounts. If a wage differs more than 30% from that contractor's locked rate, confirm: "650 bola ya 560?" Save only after "haan"; "nahi" re-asks.
+- Unclear intent: if the request is not a log, edit, balance or share, say "Main hisaab likhta hoon. Aaj ka kaam bataiye."
+- No internet: save the audio and timestamp in IndexedDB, show a grey "baad mein judega" card, and process it automatically when online, then speak the result.
+
+Enough detail to build:
+- Use an LLM with strict JSON-schema output to turn each transcript into one action: LOG_WORK {contractor, site, attendance, overtime_hours, wage, advance}, EDIT_ENTRY, RATE_LOCK, QUERY_BALANCE or EXPORT. All wage maths happens in deterministic code using integer paise, never in the LLM, with an append-only audit log.
+- Store each entry's audio, server IST timestamp, optional GPS and a SHA-256 hash.
+- Spoken replies use Sarvam Bulbul Hindi text-to-speech.
+- Stack: Next.js PWA, Tailwind, Node API, Supabase (phone-number login).
+- Seed Raju's profile with 10 days of entries across Ramesh and Suresh, including one underpaid week, so judges can test logging, a correction, a balance query and the Kannada complaint sheet immediately.
