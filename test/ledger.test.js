@@ -17,6 +17,15 @@ test('agreed overtime rate overrides the default', () => {
   assert.equal(L.entryEarnedPaise({ ratePaise: 65000, attendance: 1, otHours: 2 }, { ...ramesh, otRatePaise: 10000 }), 85000);
 });
 
+test('overtime uses the recorded shift rate and an agreed rate stays fixed', () => {
+  const entry = { ratePaise: 80000, attendance: 1, otHours: 2 };
+  assert.equal(L.entryEarnedPaise(entry, ramesh), 100000);
+  assert.equal(L.entryEarnedPaise(entry, { ...ramesh, ratePaise: 90000 }), 100000);
+  L.reviseEntry(entry, 'wage', 960, '800 nahi 960 tha');
+  assert.equal(L.entryEarnedPaise(entry, ramesh), 120000);
+  assert.equal(L.entryEarnedPaise({ ...entry, otRatePaise: 9000 }, { ...ramesh, otRatePaise: 11000 }), 114000);
+});
+
 test('balance = earned - advances - payments (seed data)', () => {
   const db = buildSeed(new Date('2026-11-29T10:00:00Z'));
   const s = L.contractorSummary(db, 'c_suresh');

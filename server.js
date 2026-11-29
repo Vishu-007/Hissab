@@ -104,6 +104,17 @@ const routes = {
 
   'POST /api/entries': async (req) => {
     const b = await readJson(req);
+    const clientEntryId = b.clientEntryId;
+    if (clientEntryId !== undefined) {
+      if (typeof clientEntryId !== 'string' || !/^[a-f0-9]{32}$/.test(clientEntryId)) {
+        return [400, { error: 'invalid clientEntryId' }];
+      }
+      const existing = db.entries.find((entry) => entry.clientEntryId === clientEntryId);
+      if (existing) {
+        const contractor = db.contractors.find((c) => c.id === existing.contractorId);
+        return [200, entryResult(existing, contractor)];
+      }
+    }
     const known = findContractor({ contractorId: b.contractorId, contractorName: b.contractorName });
     const contractor = known || newContractor(b.contractorName, Number(b.ratePaise));
     const entry = {
@@ -119,14 +130,20 @@ const routes = {
       recordedAt: b.recordedAt || null,           // client time (may be offline)
       createdAt: new Date().toISOString(),         // server time
       revisions: [],
+      clientEntryId,
+      otRatePaise: contractor.otRatePaise || undefined,
     };
     const errors = L.validateEntry(entry);
     if (errors.length) return [400, { error: errors.join('; ') }];
     if (b.audioBase64) entry.audioFile = store.saveAudio(b.audioBase64, b.audioMime);
-    if (!known) db.contractors.push(contractor);
-    db.entries.push(entry);
-    store.save(db);
-    return [201, { entry: { ...entry, earnedPaise: L.entryEarnedPaise(entry, contractor) }, summary: L.contractorSummary(db, contractor.id) }];
+    const updated = {
+      ...db,
+      contractors: known ? db.contractors : [...db.contractors, contractor],
+      entries: [...db.entries, entry],
+    };
+    store.save(updated);
+    db = updated;
+    return [201, entryResult(entry, contractor)];
   },
 
   'POST /api/entries/revise': async (req) => {
@@ -184,6 +201,13 @@ const routes = {
 
   'POST /api/reset': async () => { db = store.reset(); return [200, stateView()]; },
 };
+
+function entryResult(entry, contractor) {
+  return {
+    entry: { ...entry, earnedPaise: L.entryEarnedPaise(entry, contractor) },
+    summary: L.contractorSummary(db, contractor.id),
+  };
+}
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');

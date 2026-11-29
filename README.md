@@ -6,11 +6,18 @@ Migrant construction workers in Indian cities agree wages verbally with a *theke
 
 ## Run it (one command, no keys)
 
+Run this in the checkout that contains `docker-compose.yml`. To check out the hackathon build directly:
+
+```bash
+git clone --branch Vishwas https://github.com/Vishu-007/Scaler-x-wispr-.git
+cd Scaler-x-wispr-
+```
+
 ```bash
 docker compose up --build
 ```
 
-Open **http://localhost:3000** in **Google Chrome** (desktop or Android). The app starts with demo data for Raju and **needs no API keys**.
+Open **http://localhost:3000** in **Google Chrome on the machine running Docker**. The app starts with demo data for Raju. You can start it with no `.env` or API keys. Check `http://localhost:3000/healthz` for `{"ok":true}`.
 
 Without Docker: `node server.js` (Node 20+, no `npm install` needed, zero dependencies).
 
@@ -19,6 +26,8 @@ Tests: `npm test` (also run during the Docker build).
 ## Try it
 
 Hold the big mic button and speak, or tap a "Try saying" chip to simulate speech:
+
+For a quick demo, use **Log a shift → Correct a rate → Check balance → Wage statement**. Approve the first two prompts, then use the link shown in the response to open the printable statement and see the correction.
 
 | Say | What happens |
 |---|---|
@@ -29,7 +38,7 @@ Hold the big mic button and speak, or tap a "Try saying" chip to simulate speech
 | Ramesh ke yahan full din 1200 tay | Reads the draft and compares ₹1,200 with Ramesh's usual ₹650 before saving. If you already logged Ramesh today, it also asks about the duplicate. |
 | Suresh ne 1000 diye | Reads back the contractor and payment amount. Say “हाँ” to save, or “नहीं” to cancel. |
 | Ramesh ne aaj 1000 nahi diye | Leaves the ledger as it is and asks you to restate the work done or money received. |
-| complaint ke liye hisaab bhejo | Opens the wage statement (printable / Save as PDF). |
+| Ramesh ka complaint ke liye hisaab bhejo | Prepares a wage statement link (printable / Save as PDF). |
 | galat hai, hata do | Reads back the most recent entry or payment and asks "यह हटाऊँ?"; on "हाँ" it stops counting it (kept in history, shown struck through). Narrow it with a day or name: "कल का रमेश वाला हटाओ" |
 | वापस लाओ | Brings back the most recent removal after confirming; warns first if that day has since been logged again |
 
@@ -39,13 +48,13 @@ The **🔒 रेट लॉक** button on a contractor tile records a 5-second 
 
 ## When things go wrong
 
-- **Noise / nothing heard:** "आवाज़ साफ़ नहीं आई, फिर से बोलिए". After two failures a **tap fallback** appears (contractor, then attendance, then save).
+- **Noise or microphone trouble:** use **Tap to log** to choose a contractor and attendance. Hisaab also opens this fallback after repeated recognition failures.
 - **Misheard numbers or names:** Hisaab confirms payments, corrections, advances, fractional overtime, new contractor names, approximate name matches, and rates more than 30% from a contractor's usual rate before saving.
 - **Misheard names:** contractor names are fuzzy-matched ("Rames", "रमेश जी" → Ramesh).
 - **Same day logged twice:** asks before adding a duplicate.
 - **Wrong entry saved anyway:** "galat hai, hata do" removes it after confirming; "वापस लाओ" undoes that. Nothing is erased: removed entries and payments stay in the record, are left out of every total, and are listed separately on the claim sheet.
 - **Unclear request:** "मैं हिसाब लिखता हूँ। आज का काम बताइए…"
-- **Connection drops after transcription:** the phone queues the parsed work entry for retry when the connection returns. Browser speech recognition may require internet to transcribe a new recording.
+- **Connection drops after transcription:** the phone queues the parsed work entry. It retries when the connection returns, or when you tap **Retry sync**. Retrying the same entry counts it once. Browser speech recognition may require internet to transcribe a new recording.
 - **Browser without speech recognition:** explains that Chrome is needed; a small "टाइप करें (testing)" box exists for judges.
 
 ## How it works
@@ -56,8 +65,8 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
         or Sarvam (optional key)
 ```
 
-- **No AI does maths.** The parser only proposes fields; `lib/ledger.js` computes every rupee in integer paise. Overtime = agreed OT rate, or daily rate ÷ 8 per hour.
-- **Corrections are revisions**, never silent overwrites (`entry.revisions`). **Removals are reversible:** `removedAt` plus a `removalLog` of every remove/restore with its time and sentence.
+- The parser proposes fields and `lib/ledger.js` calculates in integer paise. Overtime uses the agreed overtime rate or the recorded shift's daily rate ÷ 8 per hour.
+- The wage statement shows each correction with the previous value, new value and date. Removed entries can be restored, and the ledger records when each removal or restoration happened.
 - **Evidence:** each spoken entry stores its original audio clip (MediaRecorder), with the server time and the client time.
 - **Illustrative wage comparison:** the statement flags entries with a daily rate below `MIN_WAGE_DAILY_INR` (demo default ₹899/day). The applicable rate depends on the worker's category, location, and work date.
 
@@ -75,8 +84,11 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
 
 | Variable | Effect if set | If not set |
 |---|---|---|
-| `SARVAM_API_KEY` | `/api/stt` uses Sarvam AI speech-to-text (22 Indian languages, code-mixing) | Browser's built-in Hindi recognition; `/api/stt` returns "key not set" |
+| `SARVAM_API_KEY` | Enables the optional Sarvam Hindi transcription endpoint | Browser's built-in Hindi recognition; `/api/stt` returns "key not set" |
+| `SARVAM_STT_MODEL` | Model used by the optional Sarvam endpoint | `saaras:v3` |
 | `MIN_WAGE_DAILY_INR` | Illustrative daily rate for comparison on the wage statement | 899 |
+| `PORT` | HTTP port for a direct Node run | 3000 |
+| `DATA_DIR` | Ledger and audio storage directory for a direct Node run | `./data`; Compose uses its named volume at `/app/data` |
 
 ## API
 

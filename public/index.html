@@ -33,6 +33,7 @@
         <button class="btn no" data-say="नहीं">✕ नहीं</button>
       </div>
       <button class="btn undo hidden" id="undoBtn">↩ वापस लाएँ · Undo</button>
+      <a class="btn undo hidden" id="statementLink">📄 मज़दूरी का हिसाब खोलें · Open wage statement</a>
     </section>
 
     <section class="tap hidden" id="tapPanel" aria-label="Tap fallback">
@@ -41,6 +42,10 @@
       <div class="tap-row" id="tapAttendance"></div>
       <button class="tap-save" id="tapSave" disabled>✔ सेव करें</button>
     </section>
+    <div class="entry-controls">
+      <button class="btn" id="tapToggle">☝ बटन से लिखें · Tap to log</button>
+      <button class="btn hidden" id="retryQueue">↻ रुका हिसाब जोड़ें · Retry sync</button>
+    </div>
 
     <section class="tiles" id="tiles"></section>
 

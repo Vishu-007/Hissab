@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const vm = require('node:vm');
+const { randomBytes, webcrypto } = require('node:crypto');
 
 // Point the store at a throwaway folder before the server loads it.
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hisaab-test-'));
@@ -91,16 +92,24 @@ test('remove and restore a payment; bad requests are refused', async () => {
   assert.equal((await post('/api/remove', { kind: 'payment', id: 'missing' })).status, 404);
 });
 
-test('voice commands confirm ledger changes against the real API', { timeout: 5000 }, async () => {
+async function openClient(fetchRequest = fetch) {
   // Drive the same transcript handler used by the microphone and test chips.
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) {
+      const classes = new Set();
+      const events = {};
       elements.set(id, {
-        addEventListener() {},
-        classList: { toggle() {} },
+        events,
+        addEventListener(type, fn) { events[type] = fn; },
+        classList: {
+          add: (name) => classes.add(name),
+          remove: (name) => classes.delete(name),
+          contains: (name) => classes.has(name),
+          toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+        },
         set textContent(value) { this.text = value; if (id === 'who') markReady(); },
         get textContent() { return this.text; },
       });
@@ -108,15 +117,21 @@ test('voice commands confirm ledger changes against the real API', { timeout: 50
     return elements.get(id);
   };
   const window = { HisaabParser: require('../public/parser'), addEventListener() {} };
+  const storage = new Map();
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8'), {
     window,
     document: { getElementById: element, addEventListener() {} },
     navigator: { onLine: true },
-    localStorage: { getItem: () => null },
-    fetch: (url, options) => fetch(base + url, options),
+    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    crypto: webcrypto,
+    fetch: (url, options) => fetchRequest(base + url, options),
   });
   await ready;
-  const speak = (text) => window.Hisaab.handleUtterance(text, 1);
+  return { speak: (text) => window.Hisaab.handleUtterance(text, 1), element, storage };
+}
+
+test('voice commands confirm ledger changes against the real API', { timeout: 5000 }, async () => {
+  const { speak, element } = await openClient();
   const before = await state();
 
   await speak('Ramesh ne aaj 1000 nahi diye');
@@ -151,4 +166,73 @@ test('voice commands confirm ledger changes against the real API', { timeout: 50
   assert.equal(work.otHours, 2.5);
   assert.equal(work.advancePaise, 20000);
   assert.equal(work.earnedPaise, 85313);
+
+  await speak('Ramesh ka complaint ke liye hisaab bhejo');
+  const link = element('statementLink');
+  assert.equal(link.href, '/claim/c_ramesh');
+  assert.equal(link.classList.contains('hidden'), false);
+  const claim = await fetch(base + link.href).then((r) => r.text());
+  assert.match(claim, /Corrections to active entries/);
+  assert.match(claim, /Daily rate: ₹650 → ₹600/);
+});
+
+test('concurrent retries of a work entry return one saved row and one balance change', async () => {
+  const before = await state();
+  const payload = { contractorId: 'c_suresh', clientEntryId: randomBytes(16).toString('hex'), ratePaise: 80000, otHours: 2 };
+  const replies = await Promise.all([post('/api/entries', payload), post('/api/entries', payload)]);
+  const [first, second] = await Promise.all(replies.map((r) => r.json()));
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 201]);
+  assert.equal(first.entry.id, second.entry.id);
+  assert.equal(first.entry.earnedPaise, 100000);
+  assert.equal(first.summary.balance, second.summary.balance);
+  assert.equal((await state()).entries.length, before.entries.length + 1);
+});
+
+test('retry sync preserves a work entry when the original POST response is lost', { timeout: 5000 }, async () => {
+  const before = await state();
+  let firstPost = true;
+  const { speak, element, storage } = await openClient(async (url, options) => {
+    const response = await fetch(url, options);
+    if (firstPost && options.method === 'POST' && url.endsWith('/api/entries')) {
+      firstPost = false;
+      assert.equal(response.status, 201);
+      await response.text();
+      throw new TypeError('Connection dropped after save');
+    }
+    return response;
+  });
+  await speak('Aaj Gopal thekedar ke yahan full din 700 tay');
+  await speak('haan');
+  const queue = () => JSON.parse(storage.get('hisaab_offline_queue'));
+  assert.equal(queue().length, 1);
+  assert.equal(element('retryQueue').classList.contains('hidden'), false);
+  await element('retryQueue').events.click();
+  assert.equal(queue().length, 0);
+  const after = await state();
+  assert.equal(after.entries.length, before.entries.length + 1);
+  assert.equal(after.contractors.filter((c) => c.name === 'Gopal').length, 1);
+});
+
+test('a failed refresh after a confirmed save does not queue it again', { timeout: 5000 }, async () => {
+  const before = await state();
+  let saved = false;
+  const { speak, element, storage } = await openClient(async (url, options) => {
+    if (saved && url.endsWith('/api/state')) throw new TypeError('Connection dropped during refresh');
+    const response = await fetch(url, options);
+    if (options.method === 'POST' && url.endsWith('/api/entries')) saved = response.ok;
+    return response;
+  });
+  await speak('Aaj Vijay thekedar ke yahan full din 700 tay');
+  await speak('haan');
+  assert.equal(storage.has('hisaab_offline_queue'), false);
+  assert.match(element('say').textContent, /हिसाब सेव है/);
+  assert.equal((await state()).entries.length, before.entries.length + 1);
+});
+
+test('a browser without speech recognition can open the tap fallback immediately', { timeout: 5000 }, async () => {
+  const { element } = await openClient();
+  await element('mic').events.pointerdown({ preventDefault() {} });
+  assert.match(element('say').textContent, /इस ब्राउज़र में आवाज़ पहचान नहीं है/);
+  assert.match(element('tapContractors').innerHTML, /c_ramesh/);
+  assert.match(element('tapAttendance').innerHTML, /आधा दिन/);
 });

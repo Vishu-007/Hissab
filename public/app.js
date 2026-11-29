@@ -45,6 +45,7 @@
     $('say').textContent = text;
     $('reply').className = 'reply' + (tone ? ' ' + tone : '');
     $('answers').classList.toggle('hidden', !(S.pending && S.pending.kind === 'confirm'));
+    $('statementLink').classList.add('hidden');
     if (!window.speechSynthesis) return Promise.resolve();
     return new Promise((resolve) => {
       speechSynthesis.cancel();
@@ -72,28 +73,55 @@
   }
   async function refresh() { S.data = await api('GET', '/api/state'); render(); }
 
+  const readQueue = () => JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+  const writeQueue = (queue) => localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  function newClientEntryId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
   function queueOffline(entry) {
-    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    const q = readQueue();
     q.push(entry);
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+    writeQueue(q);
     render();
   }
+
+  let flushingQueue = false;
   async function flushQueue() {
-    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-    if (!q.length || !navigator.onLine) return;
-    const left = [];
-    for (const item of q) {
-      try { await api('POST', '/api/entries', item); } catch (e) { if (!e.status) left.push(item); }
+    if (!S.data || flushingQueue || !navigator.onLine) return;
+    const q = readQueue();
+    if (!q.length) return;
+    flushingQueue = true;
+    let saved = 0;
+    try {
+      if (q.some((item) => !item.clientEntryId)) {
+        for (const item of q) item.clientEntryId ||= newClientEntryId();
+        writeQueue(q);
+      }
+      for (const item of q) {
+        try { await api('POST', '/api/entries', item); }
+        catch (e) { if (!e.status || e.status >= 500) break; else continue; }
+        writeQueue(readQueue().filter((queued) => queued.clientEntryId !== item.clientEntryId));
+        saved += 1;
+      }
+      await refresh().catch(() => render());
+      const left = q.length - saved;
+      return left
+        ? say(`${saved} हिसाब जुड़ गए। ${left} अभी बाकी हैं। बाद में फिर कोशिश कीजिए।`, 'err')
+        : say(`${saved} पुराना हिसाब जुड़ गया।`, 'ok');
+    } finally {
+      flushingQueue = false;
     }
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(left));
-    await refresh();
-    if (q.length > left.length) say(`${q.length - left.length} पुराना हिसाब जुड़ गया।`, 'ok');
   }
-  window.addEventListener('online', () => { $('offline').classList.add('hidden'); flushQueue(); });
+  const retryQueue = () => flushQueue().catch(() => say('फ़ोन में रखा हिसाब अभी नहीं जुड़ सका। फिर कोशिश कीजिए।', 'err'));
+  $('retryQueue').addEventListener('click', retryQueue);
+  window.addEventListener('online', () => { $('offline').classList.add('hidden'); retryQueue(); });
   window.addEventListener('offline', () => $('offline').classList.remove('hidden'));
 
   // ---------- understanding one utterance ----------
   async function handleUtterance(text, confidence) {
+    if (!S.data) return say('हिसाब लोड हो रहा है। थोड़ी देर में फिर कोशिश कीजिए।', 'err');
     text = (text || '').trim();
     $('heard').textContent = text ? `आपने कहा: “${text}”` : '';
     if (!text || (confidence > 0 && confidence < 0.4)) return noise();
@@ -169,6 +197,7 @@
   async function saveLog(d, date, known) {
     S.pending = null;
     const payload = {
+      clientEntryId: newClientEntryId(),
       contractorId: known ? known.id : null,
       contractorName: known ? known.name : d.contractor.name,
       date, attendance: d.attendance, otHours: d.otHours || 0,
@@ -178,19 +207,25 @@
       audioBase64: d.audio && d.audio.base64, audioMime: d.audio && d.audio.mime,
       recordedAt: new Date().toISOString(),
     };
+    let res;
     try {
-      const res = await api('POST', '/api/entries', payload);
-      await refresh();
-      const c = contractorById(res.entry.contractorId);
-      let line = `ठीक है। ${dayWord(date)} ${hiName(c)} के यहाँ ${attWord(d.attendance)}, ${rupees(res.entry.ratePaise)} रुपये`;
-      if (d.otHours) line += `, ओवरटाइम ${d.otHours} घंटे`;
-      if (d.advance) line += `, खर्ची ${d.advance}`;
-      line += `। ${hiName(c)} पर अब ${rupees(res.summary.balance)} रुपये बाकी।`;
-      return say(line, 'ok');
+      res = await api('POST', '/api/entries', payload);
     } catch (e) {
-      if (!e.status) { queueOffline(payload); return say('इंटरनेट नहीं है। हिसाब फ़ोन में सेव कर लिया, बाद में जुड़ जाएगा।', 'ok'); }
+      if (!e.status || e.status >= 500) {
+        try { queueOffline(payload); }
+        catch (_) { return say('हिसाब फ़ोन में नहीं रखा जा सका। कनेक्शन आने पर दोबारा बोलिए।', 'err'); }
+        return say('हिसाब फ़ोन में रखा है। कनेक्शन आने पर फिर कोशिश होगी।', 'ok');
+      }
       return say('सेव नहीं हुआ: ' + e.message, 'err');
     }
+    const refreshed = await refresh().then(() => true, () => false);
+    const c = contractorById(res.entry.contractorId) || d.contractor;
+    let line = `ठीक है। ${dayWord(date)} ${hiName(c)} के यहाँ ${attWord(d.attendance)}, ${rupees(res.entry.ratePaise)} रुपये`;
+    if (d.otHours) line += `, ओवरटाइम ${d.otHours} घंटे`;
+    if (d.advance) line += `, खर्ची ${d.advance}`;
+    line += `। ${hiName(c)} पर अब ${rupees(res.summary.balance)} रुपये बाकी।`;
+    if (!refreshed) line += ' हिसाब सेव है। सूची देखने के लिए पेज फिर खोलिए।';
+    return say(line, 'ok');
   }
 
   function continuePending(text) {
@@ -315,8 +350,11 @@
 
   function exportClaim(fc) {
     const c = pickContractor(fc);
-    window.open('/claim/' + encodeURIComponent(c.id), '_blank');
-    return say(`${hiName(c)} के साथ काम और मज़दूरी का हिसाब कन्नड़ और अंग्रेज़ी में तैयार है। ${rupees(c.summary.balance)} रुपये बाकी।`, 'ok');
+    if (!c) return say('मज़दूरी का हिसाब बनाने के लिए पहले काम लिखिए।', 'err');
+    const message = say(`${hiName(c)} का मज़दूरी का हिसाब तैयार है। ${rupees(c.summary.balance)} रुपये बाकी हैं। नीचे दिए बटन से खोलिए।`, 'ok');
+    $('statementLink').href = '/claim/' + encodeURIComponent(c.id);
+    $('statementLink').classList.remove('hidden');
+    return message;
   }
 
   async function shareSummary(fc) {
@@ -433,7 +471,9 @@
   }
 
   // ---------- tap fallback (after repeated noise) ----------
+  $('tapToggle').addEventListener('click', showTapPanel);
   function showTapPanel() {
+    if (!S.data) return;
     $('tapPanel').classList.remove('hidden');
     S.tap = { contractorId: null, attendance: 1 };
     $('tapContractors').innerHTML = visibleContractors().map((c) => `<button class="btn" data-c="${c.id}">${hiName(c)} · ${inr(c.ratePaise)}</button>`).join('');
@@ -457,7 +497,8 @@
     const c = contractorById(S.tap.contractorId);
     $('tapPanel').classList.add('hidden');
     S.noiseFails = 0;
-    saveLog({ contractor: { id: c.id, name: c.name }, attendance: S.tap.attendance, otHours: 0, wage: null, advance: 0, transcript: '(tap entry)', audio: S.lastAudio }, S.data.today, c);
+    if (!c) return;
+    nextStep({ contractor: { id: c.id, name: c.name }, attendance: S.tap.attendance, otHours: 0, wage: null, advance: 0, transcript: '(tap entry)' });
   });
 
   // ---------- microphone: browser speech recognition + evidence recording ----------
@@ -467,38 +508,57 @@
   async function startRecorder() {
     try {
       stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
-      chunks = [];
+      const captured = chunks = [];
       mediaRecorder = new MediaRecorder(stream);
-      mediaRecorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      mediaRecorder.ondataavailable = (e) => e.data.size && captured.push(e.data);
       mediaRecorder.start();
-    } catch (_) { mediaRecorder = null; }
+    } catch (_) {
+      stream?.getTracks().forEach((track) => track.stop());
+      stream = null;
+      mediaRecorder = null;
+    }
   }
   function stopRecorder() {
+    const recorder = mediaRecorder;
+    const captured = chunks;
+    const tracks = stream?.getTracks() || [];
+    stream = null;
+    mediaRecorder = null;
+    const release = () => tracks.forEach((track) => track.stop());
     return new Promise((resolve) => {
-      if (!mediaRecorder || mediaRecorder.state === 'inactive') return resolve(null);
-      mediaRecorder.onstop = async () => {
-        const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-        if (!blob.size) return resolve(null);
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-        resolve({ base64: btoa(bin), mime: blob.type });
+      if (!recorder || recorder.state === 'inactive') { release(); return resolve(null); }
+      recorder.onstop = async () => {
+        release();
+        try {
+          const blob = new Blob(captured, { type: recorder.mimeType || 'audio/webm' });
+          if (!blob.size) return resolve(null);
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+          resolve({ base64: btoa(bin), mime: blob.type });
+        } catch (_) { resolve(null); }
       };
-      mediaRecorder.stop();
+      try { recorder.stop(); }
+      catch (_) { release(); resolve(null); }
     });
   }
 
   async function startListening() {
-    if (S.listening) return;
-    speechSynthesis && speechSynthesis.cancel();
+    if (!S.data || S.listening || mediaRecorder) return;
+    if (!Recognition && !S.data.keys.sarvam) {
+      showTapPanel();
+      $('typeForm').classList.remove('hidden');
+      return say('इस ब्राउज़र में आवाज़ पहचान नहीं है। Chrome खोलिए, या बटन से लिखिए।', 'err');
+    }
+    window.speechSynthesis?.cancel();
     S.listening = true; setMic('listening');
     await startRecorder();
     if (!Recognition) {
-      if (S.data.keys.sarvam) { setTimeout(stopListening, 8000); return; }   // transcribed on stop via server
+      if (mediaRecorder) { setTimeout(stopListening, 8000); return; }
       S.listening = false; setMic();
-      $('typeForm').classList.remove('hidden');
-      return say('इस ब्राउज़र में आवाज़ पहचान नहीं है। Chrome खोलिए, या नीचे लिखिए।', 'err');
+      showTapPanel();
+      return say('माइक चालू नहीं हुआ। बटन से भी हिसाब लिख सकते हैं।', 'err');
     }
-    let finalText = '', confidence = 0;
+    let finalText = '', confidence = 0, recognitionError;
     recognizer = new Recognition();
     recognizer.lang = 'hi-IN';
     recognizer.interimResults = true;
@@ -511,21 +571,27 @@
       }
       $('heard').textContent = '… ' + (finalText + interim).trim();
     };
-    recognizer.onerror = (ev) => {
-      if (ev.error === 'not-allowed') say('माइक की अनुमति दीजिए (browser mic permission)।', 'err');
-    };
-    recognizer.onend = async () => {
-      S.listening = false; setMic();
+    recognizer.onerror = (ev) => { recognitionError = ev.error; };
+    const finish = async () => {
       S.lastAudio = await stopRecorder();
+      recognizer = null;
+      S.listening = false; setMic();
+      if (['not-allowed', 'service-not-allowed', 'audio-capture', 'network'].includes(recognitionError)) {
+        showTapPanel();
+        return say('आवाज़ पहचान चालू नहीं हुई। माइक की अनुमति और इंटरनेट देखिए, या बटन से लिखिए।', 'err');
+      }
       if (finalText.trim()) handleUtterance(finalText, confidence);
       else noise();
     };
-    recognizer.start();
+    recognizer.onend = finish;
+    try { recognizer.start(); }
+    catch (_) { recognitionError = 'audio-capture'; return finish(); }
   }
 
   async function stopListening() {
     if (!S.listening) return;
     if (recognizer) { recognizer.stop(); return; }
+    if (Recognition || !mediaRecorder) return;
     // Sarvam path (no browser recognition): send the clip to the server.
     S.listening = false; setMic('busy');
     S.lastAudio = await stopRecorder();
@@ -541,12 +607,13 @@
   }
 
   // Hold to talk; a quick tap also works (listens until you pause).
-  $('mic').addEventListener('pointerdown', (e) => { e.preventDefault(); pressStart = Date.now(); startListening(); });
+  $('mic').addEventListener('pointerdown', (e) => { e.preventDefault(); pressStart = Date.now(); return startListening(); });
   $('mic').addEventListener('pointerup', () => { if (Date.now() - pressStart > 500) stopListening(); });
   $('mic').addEventListener('pointerleave', () => { if (S.listening && Date.now() - pressStart > 500) stopListening(); });
 
   // ---------- rate lock: 5-second recorded agreement with the contractor ----------
   async function rateLock(contractorId) {
+    if (S.listening || mediaRecorder) return;
     const c = contractorById(contractorId);
     await say(`${hiName(c)} से रेट बोलवाइए। पाँच सेकंड रिकॉर्डिंग।`, 'ask');
     await startRecorder();
@@ -564,7 +631,8 @@
   // ---------- rendering ----------
   function render() {
     const d = S.data; if (!d) return;
-    const queued = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    const queued = readQueue();
+    $('retryQueue').classList.toggle('hidden', !queued.length);
     $('who').textContent = `${d.worker.nameHi || ''} ${d.worker.name} · ${d.worker.city}`;
     $('totalDue').textContent = inr(visibleContractors().reduce((s, c) => s + c.summary.balance, 0));
     $('mode').textContent = d.keys.sarvam
@@ -578,7 +646,7 @@
         <div class="actions">
           ${c.rateLock && c.rateLock.audioFile ? `<button class="btn" data-play="${c.rateLock.audioFile}">▶ रेट</button>` : ''}
           <button class="btn" data-lock="${c.id}">🔒 रेट लॉक</button>
-          <button class="btn" data-claim="${c.id}">📄 मज़दूरी का हिसाब</button>
+          <a class="btn" href="/claim/${encodeURIComponent(c.id)}">📄 मज़दूरी का हिसाब</a>
         </div>
       </div>`).join('');
     const pending = queued.map((q) => `<div class="entry pending"><div class="bar"></div><div><div class="line1">${q.contractorName || ''} · ${attWord(q.attendance)}</div><div class="line2">बाद में जुड़ेगा · waiting for internet</div></div><div class="amt">…</div></div>`).join('');
@@ -610,18 +678,18 @@
         <div class="amt"><span class="val">${inr(e.earnedPaise)}</span>${e.audioFile ? `<button class="play" data-play="${e.audioFile}" title="Play original">▶</button>` : '<small>demo</small>'}${btn}</div>
       </div>`;
     }).join('');
-    $('chips').innerHTML = EXAMPLES.map((t) => `<button class="chip" data-say="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('');
+    $('chips').innerHTML = EXAMPLES.map(([label, utterance]) => `<button class="chip" data-say="${escapeHtml(utterance)}"><strong>${label}</strong>${escapeHtml(utterance)}</button>`).join('');
   }
 
   const EXAMPLES = [
-    'आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2.5 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली',
-    'कल 650 नहीं 600 था',
-    'रमेश पे कितना बाकी है?',
-    'Suresh ne 1000 diye',
-    'आज किशोर ठेकेदार के यहाँ आधा दिन',
-    'complaint ke liye hisaab bhejo',
-    'galat hai, hata do',
-    'वापस लाओ',
+    ['काम लिखें · Log a shift', 'आज रमेश ठेकेदार की साइट पे फुल हाज़िरी और 2.5 घंटे ओवरटाइम किया, 650 तय हुआ, 200 खर्ची मिली'],
+    ['दर सुधारें · Correct a rate', 'कल 650 नहीं 600 था'],
+    ['बाकी पूछें · Check balance', 'रमेश पे कितना बाकी है?'],
+    ['हिसाब खोलें · Wage statement', 'Ramesh ka complaint ke liye hisaab bhejo'],
+    ['भुगतान लिखें · Log payment', 'Suresh ne 1000 diye'],
+    ['नया ठेकेदार · New contractor', 'आज किशोर ठेकेदार के यहाँ आधा दिन'],
+    ['गलती हटाएँ · Remove mistake', 'galat hai, hata do'],
+    ['वापस जोड़ें · Restore', 'वापस लाओ'],
   ];
 
   function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -629,11 +697,10 @@
   document.addEventListener('click', async (ev) => {
     const rm = ev.target.closest('.rm[data-ref]');
     if (rm) return rowAction(rm);
-    const t = ev.target.closest('[data-play],[data-lock],[data-claim],[data-say]');
+    const t = ev.target.closest('[data-play],[data-lock],[data-say]');
     if (!t) return;
     if (t.dataset.play) new Audio('/api/audio/' + t.dataset.play).play();
     if (t.dataset.lock) rateLock(t.dataset.lock);
-    if (t.dataset.claim) window.open('/claim/' + encodeURIComponent(t.dataset.claim), '_blank');
     if (t.dataset.say) { S.lastAudio = null; handleUtterance(t.dataset.say, 1); }
   });
   $('typeToggle').addEventListener('click', () => $('typeForm').classList.toggle('hidden'));
@@ -645,7 +712,7 @@
 
   refresh().then(() => {
     if (!navigator.onLine) $('offline').classList.remove('hidden');
-    flushQueue();
+    retryQueue();
     const hour = new Date().getHours();
     if (hour >= 18) $('say').textContent = `${S.data.worker.nameHi} भाई, आज का हिसाब बोलो। बटन दबाकर बोलिए।`;
   }).catch(() => say('सर्वर से नहीं जुड़ पाया।', 'err'));

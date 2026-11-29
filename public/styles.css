@@ -21,6 +21,8 @@ main { max-width:720px; margin:0 auto; padding:0 14px; }
 .tile .actions { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
 .btn { background:#1f2a44; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 10px; font-size:14px; cursor:pointer; }
 .btn:hover { border-color:var(--accent); }
+a.btn { display:inline-block; text-decoration:none; }
+.entry-controls { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px; }
 h2 { font-size:16px; color:var(--muted); font-weight:600; margin:18px 0 8px; }
 .entry { display:grid; grid-template-columns:8px 1fr auto; gap:10px; align-items:center; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; margin-bottom:8px; }
 .entry .bar { width:8px; height:100%; border-radius:4px; background:var(--c, #888); }
@@ -32,6 +34,7 @@ h2 { font-size:16px; color:var(--muted); font-weight:600; margin:18px 0 8px; }
 .chips { display:flex; flex-wrap:wrap; gap:8px; }
 .chip { background:#172036; border:1px solid var(--line); color:var(--text); border-radius:999px; padding:8px 12px; font-size:14px; cursor:pointer; text-align:left; }
 .chip:hover { border-color:var(--accent); }
+.chip strong { display:block; margin-bottom:3px; }
 .tap { background:#1c1917; border:1px solid var(--accent); border-radius:16px; padding:14px; margin-bottom:14px; }
 .tap-title { font-weight:700; margin-bottom:8px; }
 .tap-row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
