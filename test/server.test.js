@@ -27,6 +27,49 @@ test.after(() => {
 const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const state = () => fetch(base + '/api/state').then((r) => r.json());
 
+test('voice judge sessions isolate wages, audio, corrections, and reset', async () => {
+  const before = await state();
+  const response = await post('/api/judge/session', {});
+  assert.equal(response.status, 201);
+  const { id } = await response.json();
+  const { id: another } = await (await post('/api/judge/session', {})).json();
+  const scoped = (url, session = id) => url + '?judgeSession=' + session;
+  const sampleState = async (session) => (await fetch(base + scoped('/api/state', session))).json();
+  const sample = await sampleState(id);
+  assert.equal(sample.entries.length, 0);
+  const clip = Buffer.from('walkthrough sample audio');
+  const saved = await post(scoped('/api/entries'), {
+    contractorId: 'c_ramesh', ratePaise: 65000, advancePaise: 20000, otHours: 2,
+    audioBase64: clip.toString('base64'), audioMime: 'audio/webm',
+  });
+  assert.equal(saved.status, 201);
+  const { entry, summary } = await saved.json();
+  assert.equal(summary.balance, 61250);
+  const revised = await post(scoped('/api/entries/revise'), { entryId: entry.id, field: 'wage', value: 700 });
+  assert.equal((await revised.json()).summary.balance, 67500);
+  const paid = await post(scoped('/api/payments'), { contractorId: 'c_ramesh', amountPaise: 30000 });
+  const { payment } = await paid.json();
+  const record = { kind: 'payment', id: payment.id };
+  assert.equal((await (await post(scoped('/api/remove'), record)).json()).summary.balance, 67500);
+  assert.equal((await (await post(scoped('/api/restore'), record)).json()).summary.balance, 37500);
+  const statement = await fetch(base + scoped('/claim/c_ramesh'));
+  assert.equal(statement.status, 200);
+  const html = await statement.text();
+  assert.match(html, /Daily rate: ₹650 → ₹700/);
+  assert.match(html, /₹300 received/);
+  assert.ok(html.includes(scoped('/api/audio/' + entry.audioFile)));
+  const playback = await fetch(base + scoped('/api/audio/' + entry.audioFile));
+  assert.deepEqual(Buffer.from(await playback.arrayBuffer()), clip);
+  assert.equal((await fetch(base + '/api/audio/' + entry.audioFile)).status, 404);
+  assert.equal((await fetch(base + scoped('/api/audio/' + entry.audioFile, another))).status, 404);
+  assert.equal((await sampleState(another)).entries.length, 0);
+  assert.equal((await fetch(base + scoped('/api/state', 'expired'))).status, 410);
+  assert.equal((await post(scoped('/api/reset'), {})).status, 200);
+  assert.equal((await sampleState(id)).entries.length, 0);
+  assert.equal((await fetch(base + scoped('/api/audio/' + entry.audioFile))).status, 404);
+  assert.deepEqual(await state(), before);
+});
+
 test('payment to an unknown contractor is refused, not auto-created', async () => {
   const before = (await state()).contractors.length;
   const r = await post('/api/payments', { contractorName: 'Mahesh', amountPaise: 100000 });
@@ -92,7 +135,7 @@ test('remove and restore a payment; bad requests are refused', async () => {
   assert.equal((await post('/api/remove', { kind: 'payment', id: 'missing' })).status, 404);
 });
 
-async function openClient(fetchRequest = fetch) {
+async function openClient(fetchRequest = fetch, { Recognition, mediaDevices } = {}) {
   // Drive the same transcript handler used by the microphone and test chips.
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
@@ -104,6 +147,7 @@ async function openClient(fetchRequest = fetch) {
       elements.set(id, {
         events,
         addEventListener(type, fn) { events[type] = fn; },
+        setAttribute() {},
         classList: {
           add: (name) => classes.add(name),
           remove: (name) => classes.delete(name),
@@ -116,14 +160,15 @@ async function openClient(fetchRequest = fetch) {
     }
     return elements.get(id);
   };
-  const window = { HisaabParser: require('../public/parser'), addEventListener() {} };
+  const window = { HisaabParser: require('../public/parser'), SpeechRecognition: Recognition, addEventListener() {} };
   const storage = new Map();
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8'), {
     window,
     document: { getElementById: element, addEventListener() {} },
-    navigator: { onLine: true },
+    navigator: { onLine: true, mediaDevices },
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     crypto: webcrypto,
+    setTimeout, clearTimeout,
     fetch: (url, options) => fetchRequest(base + url, options),
   });
   await ready;
@@ -231,8 +276,75 @@ test('a failed refresh after a confirmed save does not queue it again', { timeou
 
 test('a browser without speech recognition can open the tap fallback immediately', { timeout: 5000 }, async () => {
   const { element } = await openClient();
-  await element('mic').events.pointerdown({ preventDefault() {} });
+  await element('mic').events.click();
   assert.match(element('say').textContent, /इस ब्राउज़र में आवाज़ पहचान नहीं है/);
   assert.match(element('tapContractors').innerHTML, /c_ramesh/);
   assert.match(element('tapAttendance').innerHTML, /आधा दिन/);
+});
+
+function simulatedRecognition() {
+  const attempts = [];
+  class Recognition {
+    constructor() { attempts.push(this); }
+    start(track) { this.track = track; this.onstart(); }
+    stop() { this.finished = this.onend(); }
+    abort() {}
+    result(transcript, isFinal = true) {
+      this.onresult({ results: [Object.assign([{ transcript, confidence: 0.9 }], { isFinal })] });
+    }
+  }
+  return { Recognition, attempts };
+}
+
+test('mic keeps a click-to-listen session across a pause and processes the full transcript on stop', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  let releases = 0;
+  const track = { readyState: 'live', stop() { releases += 1; } };
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const { element } = await openClient(fetch, { Recognition, mediaDevices: { getUserMedia: async () => stream } });
+  await element('mic').events.click();
+  assert.match(element('voiceStatus').textContent, /Listening/);
+  assert.equal(attempts[0].continuous, true);
+  assert.equal(attempts[0].track, track);
+  assert.equal(element('mic').events.pointerleave, undefined);
+  attempts[0].result('Aaj Anil thekedar ke yahan full din');
+  await attempts[0].onend();
+  assert.equal(attempts.length, 2);
+  assert.equal(releases, 0);
+  assert.match(element('voiceStatus').textContent, /Listening/);
+  attempts[1].result('650 tay, 200 kharchi mili');
+  const before = await state();
+  await element('mic').events.click();
+  await attempts[1].finished;
+  assert.match(element('heard').textContent, /full din 650 tay, 200 kharchi mili/);
+  assert.match(element('say').textContent, /200 रुपये/);
+  assert.equal((await state()).entries.length, before.entries.length);
+  assert.equal(releases, 1);
+});
+
+test('blocked mic permissions show specific recovery without restarting the recognizer', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  const error = new Error('Microphone blocked');
+  error.name = 'NotAllowedError';
+  const { element } = await openClient(fetch, { Recognition, mediaDevices: { getUserMedia: async () => { throw error; } } });
+  await element('mic').events.click();
+  assert.equal(attempts.length, 0);
+  assert.match(element('say').textContent, /माइक की अनुमति बंद है/);
+  assert.match(element('voiceStatus').textContent, /Ready/);
+  assert.match(element('tapContractors').innerHTML, /c_ramesh/);
+});
+
+test('an interrupted transcript remains editable after the reconnect limit', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  const { element } = await openClient(fetch, { Recognition });
+  const before = await state();
+  await element('mic').events.click();
+  attempts[0].result('Aaj Ramesh ke yahan full din 650 tay');
+  await attempts[0].onend();
+  await attempts[1].onend();
+  await attempts[2].onend();
+  assert.equal(attempts.length, 3);
+  assert.equal(element('typeInput').value, 'Aaj Ramesh ke yahan full din 650 tay');
+  assert.match(element('say').textContent, /बीच में रुक गई/);
+  assert.equal((await state()).entries.length, before.entries.length);
 });

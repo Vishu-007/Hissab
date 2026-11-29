@@ -25,7 +25,7 @@ Tests: `npm test` (also run during the Docker build).
 
 ## Try it
 
-Hold the big mic button and speak, or tap a "Try saying" chip to simulate speech:
+Click **Start listening** once. When the status says **Listening**, speak a sentence in Hindi or Hinglish, then click **Stop & review**. The app allows up to 30 seconds per attempt and can reconnect after a short pause. Select a **Try saying** example to simulate speech:
 
 For a quick demo, use **Log a shift → Correct a rate → Check balance → Wage statement**. Approve the first two prompts, then use the link shown in the response to open the printable statement and see the correction.
 
@@ -48,7 +48,7 @@ The **🔒 रेट लॉक** button on a contractor tile records a 5-second 
 
 ## When things go wrong
 
-- **Noise or microphone trouble:** use **Tap to log** to choose a contractor and attendance. Hisaab also opens this fallback after repeated recognition failures.
+- **Noise or microphone trouble:** use **Tap to log** or **Type**. If Hisaab reports that the microphone is blocked, check Chrome's site microphone permission. If it reports no audio, check the selected input in Windows Sound settings.
 - **Misheard numbers or names:** Hisaab confirms payments, corrections, advances, fractional overtime, new contractor names, approximate name matches, and rates more than 30% from a contractor's usual rate before saving.
 - **Misheard names:** contractor names are fuzzy-matched ("Rames", "रमेश जी" → Ramesh).
 - **Same day logged twice:** asks before adding a duplicate.

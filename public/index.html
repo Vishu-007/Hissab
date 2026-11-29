@@ -3,80 +3,122 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#111827">
+  <meta name="theme-color" content="#123e35">
   <title>Hisaab · हिसाब — voice wage diary</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%82%B9%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/walkthrough.css">
 </head>
 <body>
   <header class="top">
-    <div>
-      <div class="brand">हिसाब <span>Hisaab</span></div>
-      <div class="who" id="who">…</div>
-    </div>
-    <div class="total">
-      <div class="label">कुल बाकी · Total due</div>
-      <div class="amount" id="totalDue">₹0</div>
+    <div class="top-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">₹</span><div>हिसाब <span class="wordmark">Hisaab</span></div></div>
+      <div class="profile"><span class="profile-dot" aria-hidden="true"></span><div><div class="who" id="who">…</div><span class="profile-label">नमूना खाता · Demo ledger</span></div></div>
     </div>
   </header>
 
-  <div class="mode" id="mode"></div>
-  <div class="offline hidden" id="offline">📴 इंटरनेट नहीं है। समझा गया हिसाब बाद में जुड़ जाएगा।</div>
-
   <main>
-    <section class="reply" id="reply" aria-live="polite">
-      <div class="heard" id="heard"></div>
-      <div class="say" id="say">नमस्ते! बटन दबाकर आज का हिसाब बोलिए।</div>
-      <div class="answers hidden" id="answers">
-        <button class="btn yes" data-say="हाँ">✔ हाँ</button>
-        <button class="btn no" data-say="नहीं">✕ नहीं</button>
-      </div>
-      <button class="btn undo hidden" id="undoBtn">↩ वापस लाएँ · Undo</button>
-      <a class="btn undo hidden" id="statementLink">📄 मज़दूरी का हिसाब खोलें · Open wage statement</a>
+    <section class="welcome" aria-labelledby="welcomeTitle">
+      <h1 id="welcomeTitle" lang="en">A voice diary for construction wages</h1>
+      <p lang="en">Construction workers log shifts and cash advances by speaking in Hindi or Hinglish. Hisaab tracks what each contractor owes and generates a dated wage statement with English and Kannada labels.</p>
+      <p class="welcome-hindi">अपनी हाज़िरी, मज़दूरी और खर्ची बोलकर लिखें। देखें किस ठेकेदार से कितने रुपये बाकी हैं।</p>
+      <nav class="welcome-actions" aria-label="Demo options" lang="en">
+        <a class="welcome-cta" href="/?judge=1">Walkthrough for judges <span aria-hidden="true">→</span></a>
+        <a class="welcome-cta welcome-cta-secondary" href="#voice-tools">Explore on your own</a>
+      </nav>
+      <span class="welcome-note" lang="en">Follow Raju’s payday or try any command on the demo ledger.</span>
     </section>
+    <div class="offline hidden" id="offline" role="status">इंटरनेट नहीं है। समझा गया हिसाब बाद में जुड़ जाएगा।</div>
+    <div class="workspace">
+      <div class="voice-column">
+        <section class="judge-voice" id="judgeVoice" aria-labelledby="judgeTitle" lang="en" hidden>
+          <div class="judge-header">
+            <p id="judgeProgress" class="judge-progress" role="status">Preparing your sample ledger…</p>
+            <a href="/#voice-tools">Exit and explore</a>
+          </div>
+          <h2 id="judgeTitle">You’re Raju</h2>
+          <p id="judgeInstruction">Your sample ledger is separate from the live diary.</p>
+          <div class="judge-phrase">
+            <p id="judgePhrase" lang="hi-Latn" hidden></p>
+            <p id="judgePhraseHi" lang="hi" hidden></p>
+          </div>
+          <p id="judgeConfirmation" class="judge-confirmation" hidden></p>
+          <p id="judgeBalance" class="judge-balance" hidden></p>
+          <div class="judge-actions">
+            <a id="judgeStatement" class="btn" hidden>Open wage statement</a>
+            <button type="button" class="btn" id="judgeRestart" disabled>Restart sample</button>
+          </div>
+        </section>
+        <section class="capture" id="voice-tools" aria-labelledby="captureTitle" tabindex="-1">
+          <div class="voice-status ready" id="voiceStatus" role="status">तैयार · Ready</div>
+          <h2 id="captureTitle">काम बोलकर लिखें</h2>
+          <p class="capture-instruction" id="micHelp">एक बार शुरू करें, फिर बोलकर रोकें।<span lang="en">Click to start, speak, then click to finish.</span></p>
+          <button class="mic ready" id="mic" type="button" aria-describedby="micHelp">
+            <span class="mic-icon" aria-hidden="true"><i></i></span>
+            <span id="micLabel">बोलना शुरू करें · Start listening</span>
+          </button>
+          <div class="mode" id="mode"></div>
+          <a class="voice-examples-link" href="#voice-examples" lang="en">See example commands</a>
+        </section>
 
-    <section class="tap hidden" id="tapPanel" aria-label="Tap fallback">
-      <div class="tap-title">बटन से लिखिए · Tap instead</div>
-      <div class="tap-row" id="tapContractors"></div>
-      <div class="tap-row" id="tapAttendance"></div>
-      <button class="tap-save" id="tapSave" disabled>✔ सेव करें</button>
-    </section>
-    <div class="entry-controls">
-      <button class="btn" id="tapToggle">☝ बटन से लिखें · Tap to log</button>
-      <button class="btn hidden" id="retryQueue">↻ रुका हिसाब जोड़ें · Retry sync</button>
+        <section class="reply" id="reply" aria-label="Hisaab response">
+          <div class="reply-title">जवाब <span lang="en">Response</span></div>
+          <div class="heard" id="heard"></div>
+          <div class="say" id="say" aria-live="polite">नमस्ते! बटन दबाकर आज का हिसाब बोलिए।</div>
+          <div class="answers hidden" id="answers">
+            <button class="btn yes" data-say="हाँ">✓ हाँ · Yes</button>
+            <button class="btn no" data-say="नहीं">✕ नहीं · No</button>
+          </div>
+          <button class="btn undo hidden" id="undoBtn">↩ वापस लाएँ · Undo</button>
+          <a class="btn undo hidden" id="statementLink">मज़दूरी का हिसाब खोलें · Open wage statement</a>
+        </section>
+
+        <div class="entry-controls">
+          <button class="btn" id="tapToggle">बटन से लिखें · Tap to log</button>
+          <button class="btn" id="typeToggle" aria-controls="typeForm" aria-expanded="false">टाइप करें · Type</button>
+          <button class="btn hidden" id="retryQueue">↻ रुका हिसाब जोड़ें · Retry sync</button>
+        </div>
+        <section class="tap hidden" id="tapPanel" aria-label="Tap fallback">
+          <h2 class="tap-title">ठेकेदार और हाज़िरी चुनें</h2>
+          <div class="tap-row" id="tapContractors"></div>
+          <div class="tap-row" id="tapAttendance"></div>
+          <button class="tap-save" id="tapSave" disabled>✓ सेव करें</button>
+        </section>
+        <form class="typebox hidden" id="typeForm">
+          <input id="typeInput" aria-label="अपना हिसाब लिखें · Type your entry" placeholder="जैसे: आज रमेश के यहाँ पूरी हाज़िरी" autocomplete="off">
+          <button type="submit">भेजें</button>
+        </form>
+      </div>
+      <aside class="overview" aria-label="Wage balances">
+        <div class="total">
+          <div class="label">कुल बाकी <span lang="en">Total due</span></div>
+          <div class="amount" id="totalDue">₹0</div>
+        </div>
+        <h2 class="section-title">ठेकेदार <span lang="en">Contractors</span></h2>
+        <div class="tiles" id="tiles"></div>
+      </aside>
     </div>
 
-    <section class="tiles" id="tiles"></section>
-
-    <section class="try">
-      <div class="try-title">बोलकर देखें · Try saying (tap to simulate):</div>
+    <section class="try" id="voice-examples" tabindex="-1">
+      <h2 class="section-title">बोलकर देखें <span lang="en">Try saying</span></h2>
+      <p class="try-hint">हिंदी या Hinglish में बोलिए। <span lang="en">Use these phrases as a starting point.</span></p>
       <div class="chips" id="chips"></div>
+      <a class="voice-examples-link" href="#voice-tools" lang="en">Back to microphone</a>
     </section>
 
-    <section>
-      <h2>रोज़ का हिसाब · Daily entries</h2>
+    <section class="diary">
+      <h2 class="section-title">रोज़ का हिसाब <span lang="en">Daily entries</span></h2>
       <div id="entries"></div>
     </section>
 
     <footer class="foot">
-      <button class="link" id="typeToggle">⌨ टाइप करें (testing)</button>
       <button class="link" id="resetDemo">↺ Reset demo data</button>
     </footer>
-    <form class="typebox hidden" id="typeForm">
-      <input id="typeInput" placeholder="जैसे: आज रमेश की साइट पे पूरी हाज़िरी, 650 तय" autocomplete="off">
-      <button>भेजें</button>
-    </form>
   </main>
 
-  <div class="micbar">
-    <button class="mic" id="mic" aria-label="Hold to talk">
-      <span class="mic-icon">🎙</span>
-      <span class="mic-label" id="micLabel">दबाकर बोलिए</span>
-    </button>
-  </div>
-
   <script src="/parser.js"></script>
+  <script src="/walkthrough.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

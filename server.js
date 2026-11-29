@@ -9,6 +9,7 @@ const path = require('path');
 const store = require('./lib/store');
 const L = require('./lib/ledger');
 const { buildClaimHtml } = require('./lib/claim');
+const { createJudgeSession, getJudgeSession } = require('./lib/judge-session');
 const { isoDay } = require('./lib/seed');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -17,7 +18,16 @@ const MIN_WAGE_DAILY_PAISE = L.rupeesToPaise(process.env.MIN_WAGE_DAILY_INR || 8
 const SARVAM_KEY = process.env.SARVAM_API_KEY || '';
 const SARVAM_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 
-let db = store.load();
+const live = {
+  db: store.load(),
+  save(db) { store.save(db); this.db = db; },
+  reset() { this.db = store.reset(); },
+  saveAudio: store.saveAudio,
+  readAudio(name) {
+    const file = path.join(store.AUDIO_DIR, name);
+    return fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file) : null;
+  },
+};
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.webmanifest': 'application/manifest+json' };
 
@@ -44,7 +54,7 @@ async function readJson(req) {
 
 function today() { return isoDay(new Date(), 0); }
 
-function stateView() {
+function stateView(db) {
   const entries = [...db.entries].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((e) => {
     const c = db.contractors.find((x) => x.id === e.contractorId);
     return { ...e, earnedPaise: L.entryEarnedPaise(e, c) };
@@ -66,7 +76,7 @@ function stateView() {
   };
 }
 
-function findContractor({ contractorId, contractorName }) {
+function findContractor(db, { contractorId, contractorName }) {
   if (contractorId) {
     const c = db.contractors.find((x) => x.id === contractorId);
     if (c) return c;
@@ -78,7 +88,7 @@ function findContractor({ contractorId, contractorName }) {
 
 // Builds a contractor but does not store it; the caller adds it to the db
 // only once the entry that introduces it has passed validation.
-function newContractor(contractorName, ratePaise) {
+function newContractor(db, contractorName, ratePaise) {
   if (!contractorName) throw new Error('contractor required');
   if (!(ratePaise > 0)) throw new Error('rate required for a new contractor');
   const isDev = /[ऀ-ॿ]/.test(contractorName);
@@ -87,23 +97,29 @@ function newContractor(contractorName, ratePaise) {
 }
 
 // Soft removal for entries and payments: { kind: 'entry'|'payment', id, transcript }.
-async function setRemovedRoute(req, removed) {
+async function setRemovedRoute(req, scope, removed) {
   const b = await readJson(req);
+  const { db } = scope;
   const list = b.kind === 'entry' ? db.entries : b.kind === 'payment' ? db.payments : null;
   if (!list) return [400, { error: 'kind must be entry or payment' }];
   const record = list.find((r) => r.id === b.id);
   if (!record) return [404, { error: b.kind + ' not found' }];
   if (Boolean(record.removedAt) === removed) return [409, { error: removed ? 'already removed' : 'not removed' }];
   L.setRemoved(record, removed, String(b.transcript || '').slice(0, 500));
-  store.save(db);
+  scope.save(db);
   return [200, { record, summary: L.contractorSummary(db, record.contractorId) }];
 }
 
 const routes = {
-  'GET /api/state': async () => [200, stateView()],
+  'GET /api/state': async (_req, scope) => [200, stateView(scope.db)],
+  'POST /api/judge/session': async () => {
+    const id = createJudgeSession();
+    return id ? [201, { id }] : [503, { error: 'Walkthrough sessions are currently full. Please try again later.' }];
+  },
 
-  'POST /api/entries': async (req) => {
+  'POST /api/entries': async (req, scope) => {
     const b = await readJson(req);
+    const { db } = scope;
     const clientEntryId = b.clientEntryId;
     if (clientEntryId !== undefined) {
       if (typeof clientEntryId !== 'string' || !/^[a-f0-9]{32}$/.test(clientEntryId)) {
@@ -112,11 +128,11 @@ const routes = {
       const existing = db.entries.find((entry) => entry.clientEntryId === clientEntryId);
       if (existing) {
         const contractor = db.contractors.find((c) => c.id === existing.contractorId);
-        return [200, entryResult(existing, contractor)];
+        return [200, entryResult(db, existing, contractor)];
       }
     }
-    const known = findContractor({ contractorId: b.contractorId, contractorName: b.contractorName });
-    const contractor = known || newContractor(b.contractorName, Number(b.ratePaise));
+    const known = findContractor(db, { contractorId: b.contractorId, contractorName: b.contractorName });
+    const contractor = known || newContractor(db, b.contractorName, Number(b.ratePaise));
     const entry = {
       id: store.newId('e'),
       contractorId: contractor.id,
@@ -135,52 +151,55 @@ const routes = {
     };
     const errors = L.validateEntry(entry);
     if (errors.length) return [400, { error: errors.join('; ') }];
-    if (b.audioBase64) entry.audioFile = store.saveAudio(b.audioBase64, b.audioMime);
+    if (b.audioBase64) entry.audioFile = scope.saveAudio(b.audioBase64, b.audioMime);
     const updated = {
       ...db,
       contractors: known ? db.contractors : [...db.contractors, contractor],
       entries: [...db.entries, entry],
     };
-    store.save(updated);
-    db = updated;
-    return [201, entryResult(entry, contractor)];
+    scope.save(updated);
+    return [201, entryResult(scope.db, entry, contractor)];
   },
 
-  'POST /api/entries/revise': async (req) => {
+  'POST /api/entries/revise': async (req, scope) => {
     const b = await readJson(req);
+    const { db } = scope;
     const entry = db.entries.find((e) => e.id === b.entryId);
     if (!entry) return [404, { error: 'entry not found' }];
     if (entry.removedAt) return [409, { error: 'entry is removed; restore it first' }];
     L.reviseEntry(entry, b.field, b.value, b.transcript);
-    store.save(db);
+    scope.save(db);
     const c = db.contractors.find((x) => x.id === entry.contractorId);
     return [200, { entry: { ...entry, earnedPaise: L.entryEarnedPaise(entry, c) }, summary: L.contractorSummary(db, c.id) }];
   },
 
-  'POST /api/payments': async (req) => {
+  'POST /api/payments': async (req, scope) => {
     const b = await readJson(req);
+    const { db } = scope;
     // A payment must name a contractor we already know: a misheard name should
     // never quietly create a new one.
-    const contractor = findContractor({ contractorId: b.contractorId, contractorName: b.contractorName });
+    const contractor = findContractor(db, { contractorId: b.contractorId, contractorName: b.contractorName });
     if (!contractor) return [404, { error: 'contractor not found' }];
     const amountPaise = Number(b.amountPaise);
     if (!(amountPaise > 0)) return [400, { error: 'amountPaise must be positive' }];
     const p = { id: store.newId('p'), contractorId: contractor.id, date: b.date || today(), amountPaise, transcript: String(b.transcript || '').slice(0, 500), createdAt: new Date().toISOString() };
     db.payments.push(p);
-    store.save(db);
+    scope.save(db);
     return [201, { payment: p, summary: L.contractorSummary(db, contractor.id) }];
   },
 
-  'POST /api/remove': async (req) => setRemovedRoute(req, true),
-  'POST /api/restore': async (req) => setRemovedRoute(req, false),
+  'POST /api/remove': async (req, scope) => setRemovedRoute(req, scope, true),
+  'POST /api/restore': async (req, scope) => setRemovedRoute(req, scope, false),
 
-  'POST /api/ratelock': async (req) => {
+  'POST /api/ratelock': async (req, scope) => {
     const b = await readJson(req);
+    const { db } = scope;
     const c = db.contractors.find((x) => x.id === b.contractorId);
     if (!c) return [404, { error: 'contractor not found' }];
+    const audioFile = scope.saveAudio(b.audioBase64, b.audioMime);
     if (Number(b.ratePaise) > 0) c.ratePaise = Number(b.ratePaise);
-    c.rateLock = { audioFile: store.saveAudio(b.audioBase64, b.audioMime), at: new Date().toISOString(), ratePaise: c.ratePaise };
-    store.save(db);
+    c.rateLock = { audioFile, at: new Date().toISOString(), ratePaise: c.ratePaise };
+    scope.save(db);
     return [200, { contractor: c }];
   },
 
@@ -199,10 +218,10 @@ const routes = {
     return [200, { transcript: data.transcript || '', provider: 'sarvam' }];
   },
 
-  'POST /api/reset': async () => { db = store.reset(); return [200, stateView()]; },
+  'POST /api/reset': async (_req, scope) => { scope.reset(); return [200, stateView(scope.db)]; },
 };
 
-function entryResult(entry, contractor) {
+function entryResult(db, entry, contractor) {
   return {
     entry: { ...entry, earnedPaise: L.entryEarnedPaise(entry, contractor) },
     summary: L.contractorSummary(db, contractor.id),
@@ -213,19 +232,27 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const key = `${req.method} ${url.pathname}`;
   try {
+    if (key === 'GET /walkthrough.html' || key === 'GET /walkthrough/statement') {
+      res.writeHead(302, { Location: '/?judge=1', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    const judgeId = url.searchParams.get('judgeSession');
+    const scope = judgeId === null ? live : getJudgeSession(judgeId);
+    if (!scope) return send(res, 410, { error: 'Walkthrough session expired. Reload to start a new sample ledger.' });
     if (routes[key]) {
-      const [status, body] = await routes[key](req);
+      const [status, body] = await routes[key](req, scope);
       return send(res, status, body);
     }
     if (req.method === 'GET' && url.pathname.startsWith('/claim/')) {
-      const html = buildClaimHtml(db, decodeURIComponent(url.pathname.slice(7)), MIN_WAGE_DAILY_PAISE);
+      const audioUrl = (name) => '/api/audio/' + encodeURIComponent(name) + (scope.id ? '?judgeSession=' + scope.id : '');
+      const html = buildClaimHtml(scope.db, decodeURIComponent(url.pathname.slice(7)), MIN_WAGE_DAILY_PAISE, audioUrl);
       return html ? send(res, 200, html, MIME['.html']) : send(res, 404, 'Not found');
     }
     if (req.method === 'GET' && url.pathname.startsWith('/api/audio/')) {
       const name = path.basename(url.pathname);
-      const file = path.join(store.AUDIO_DIR, name);
-      if (!fs.existsSync(file)) return send(res, 404, 'Not found');
-      return send(res, 200, fs.readFileSync(file), MIME[path.extname(name)] || 'application/octet-stream');
+      const audio = scope.readAudio(name);
+      if (!audio) return send(res, 404, 'Not found');
+      return send(res, 200, audio, MIME[path.extname(name)] || 'application/octet-stream');
     }
     if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (req.method === 'GET') {

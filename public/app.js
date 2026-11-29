@@ -8,10 +8,12 @@
     pending: null,        // { kind: 'slot'|'confirm', ... }
     noiseFails: 0,
     lastAudio: null,      // { base64, mime } of the most recent utterance
-    listening: false,
     tap: { contractorId: null, attendance: 1 },
   };
   const QUEUE_KEY = 'hisaab_offline_queue';
+  const judge = window.HisaabWalkthrough;
+  let judgeId = null;
+  let judgeQueue = [];
 
   // ---------- money + words ----------
   const rupees = (p) => p / 100;
@@ -65,16 +67,29 @@
   }
 
   // ---------- server ----------
+  function ledgerUrl(url) {
+    return judgeId ? url + '?judgeSession=' + encodeURIComponent(judgeId) : url;
+  }
+
   async function api(method, url, body) {
-    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (judge && !judgeId && url !== '/api/judge/session') throw new Error('Walkthrough is still loading');
+    const r = await fetch(ledgerUrl(url), { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(data.error || 'Request failed'); e.status = r.status; throw e; }
+    if (!r.ok) {
+      if (r.status === 410) judge?.unavailable(data.error);
+      const e = new Error(data.error || 'Request failed');
+      e.status = r.status;
+      throw e;
+    }
     return data;
   }
   async function refresh() { S.data = await api('GET', '/api/state'); render(); }
 
-  const readQueue = () => JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-  const writeQueue = (queue) => localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  const readQueue = () => judge ? judgeQueue : JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+  const writeQueue = (queue) => {
+    if (judge) judgeQueue = queue;
+    else localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  };
   function newClientEntryId() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -315,6 +330,7 @@
     if (fc && fc.id) {
       const c = contractorById(fc.id);
       const s = c.summary;
+      judge?.update(S.data, { type: 'balance', contractorId: c.id });
       return say(`${hiName(c)} ने ${s.days} दिन का ${rupees(s.earned)} रुपये देना है। ${rupees(s.advances + s.paid)} मिल चुके, ${rupees(s.balance)} बाकी।`, 'ok');
     }
     const parts = visibleContractors().map((c) => `${hiName(c)} पर ${rupees(c.summary.balance)}`);
@@ -352,8 +368,10 @@
     const c = pickContractor(fc);
     if (!c) return say('मज़दूरी का हिसाब बनाने के लिए पहले काम लिखिए।', 'err');
     const message = say(`${hiName(c)} का मज़दूरी का हिसाब तैयार है। ${rupees(c.summary.balance)} रुपये बाकी हैं। नीचे दिए बटन से खोलिए।`, 'ok');
-    $('statementLink').href = '/claim/' + encodeURIComponent(c.id);
+    const url = ledgerUrl('/claim/' + encodeURIComponent(c.id));
+    $('statementLink').href = url;
     $('statementLink').classList.remove('hidden');
+    judge?.update(S.data, { type: 'statement', contractorId: c.id, url });
     return message;
   }
 
@@ -361,7 +379,7 @@
     const c = pickContractor(fc);
     const s = c.summary;
     const text = `हिसाब (${S.data.worker.nameHi || S.data.worker.name}): ${hiName(c)} — ${s.days} दिन, कुल ${inr(s.earned)}, मिले ${inr(s.advances + s.paid)}, बाकी ${inr(s.balance)}।`;
-    const url = location.origin + '/claim/' + encodeURIComponent(c.id);
+    const url = location.origin + ledgerUrl('/claim/' + encodeURIComponent(c.id));
     try {
       if (navigator.share) await navigator.share({ title: 'Hisaab', text, url });
       else { await navigator.clipboard.writeText(text + ' ' + url); }
@@ -503,141 +521,248 @@
 
   // ---------- microphone: browser speech recognition + evidence recording ----------
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let recognizer = null, mediaRecorder = null, chunks = [], stream = null, pressStart = 0;
+  const MAX_VOICE_MS = 30000;
+  const MAX_RECONNECTS = 2;
+  let voice = null;
+  let lockingRate = false;
 
-  async function startRecorder() {
+  async function openCapture() {
+    if (!navigator.mediaDevices?.getUserMedia) return null;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    let recorder;
+    if (typeof MediaRecorder !== 'undefined') {
+      try {
+        recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+        recorder.start();
+      } catch (_) { recorder = null; }
+    }
+    const release = () => stream.getTracks().forEach((track) => track.stop());
+    return {
+      track: stream.getAudioTracks()[0],
+      canRecord: Boolean(recorder),
+      stop() {
+        if (!recorder || recorder.state === 'inactive') { release(); return Promise.resolve(null); }
+        return new Promise((resolve) => {
+          recorder.onstop = async () => {
+            release();
+            try {
+              const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+              if (!blob.size) return resolve(null);
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              }
+              resolve({ base64: btoa(binary), mime: blob.type });
+            } catch (_) { resolve(null); }
+          };
+          try { recorder.stop(); }
+          catch (_) { release(); resolve(null); }
+        });
+      },
+    };
+  }
+
+  const MIC_ERRORS = {
+    'not-allowed': 'माइक की अनुमति बंद है। ब्राउज़र में इस साइट के लिए Microphone की अनुमति दें, या बटन से लिखिए।',
+    'service-not-allowed': 'इस ब्राउज़र में आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या बटन से लिखिए।',
+    'audio-capture': 'माइक से आवाज़ नहीं मिल रही। Windows में सही इनपुट चुनिए या बटन से लिखिए।',
+    'network': 'आवाज़ पहचान सेवा से कनेक्शन टूट गया। इंटरनेट देखकर फिर बोलिए या बटन से लिखिए।',
+    'language-not-supported': 'इस ब्राउज़र में हिंदी आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या नीचे लिखिए।',
+    'interrupted': 'आवाज़ पहचान बीच में रुक गई। फिर बोलिए या नीचे सुने हुए शब्द जाँचिए।',
+    'timeout': '30 सेकंड पूरे हुए। फिर बोलिए या नीचे सुने हुए शब्द जाँचिए।',
+    'provider': 'आवाज़ पहचान सेवा ने जवाब नहीं दिया। फिर बोलिए या बटन से लिखिए।',
+  };
+
+  function microphoneError(reason, transcript = '') {
+    showTapPanel();
+    showTypeForm(true);
+    if (transcript) $('typeInput').value = transcript;
+    return say(MIC_ERRORS[reason] || MIC_ERRORS.interrupted, 'err');
+  }
+
+  function setMic(mode = 'ready') {
+    const labels = {
+      ready: ['बोलना शुरू करें · Start listening', 'तैयार · Ready'],
+      opening: ['माइक खुल रहा है · Opening mic', 'माइक चालू हो रहा है · Connecting'],
+      listening: ['रोकें और देखें · Stop & review', 'सुन रहे हैं · Listening'],
+      reconnecting: ['रोकें और देखें · Stop & review', 'आवाज़ फिर जुड़ रही है · Reconnecting'],
+      busy: ['समझ रहे हैं · Processing', 'आवाज़ समझ रहे हैं · Processing'],
+      agreement: ['रेट रिकॉर्ड हो रहा है · Recording rate', 'रेट रिकॉर्डिंग · Recording agreement'],
+    };
+    const [button, status] = labels[mode];
+    $('mic').className = 'mic ' + mode;
+    $('mic').disabled = ['opening', 'busy', 'agreement'].includes(mode);
+    $('voiceStatus').className = 'voice-status ' + mode;
+    $('micLabel').textContent = button;
+    $('voiceStatus').textContent = status;
+  }
+
+  async function finishVoice(attempt, failure) {
+    if (voice !== attempt || attempt.finishing) return;
+    attempt.finishing = true;
+    clearTimeout(attempt.deadline);
+    clearTimeout(attempt.stopDeadline);
+    if (attempt.recognition) {
+      const recognition = attempt.recognition;
+      attempt.recognition = null;
+      try { recognition.abort(); } catch (_) { /* Already closed. */ }
+    }
+    setMic('busy');
+    const transcript = attempt.parts.join(' ').trim();
     try {
-      stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
-      const captured = chunks = [];
-      mediaRecorder = new MediaRecorder(stream);
-      mediaRecorder.ondataavailable = (e) => e.data.size && captured.push(e.data);
-      mediaRecorder.start();
+      S.lastAudio = (await attempt.capture?.stop()) || null;
+      if (failure) return microphoneError(failure, transcript);
+      if (Recognition) return transcript ? handleUtterance(transcript, attempt.confidence) : noise();
+      if (!S.lastAudio) return microphoneError('audio-capture');
+      const result = await api('POST', '/api/stt', { audioBase64: S.lastAudio.base64, audioMime: S.lastAudio.mime });
+      return handleUtterance(result.transcript, 1);
     } catch (_) {
-      stream?.getTracks().forEach((track) => track.stop());
-      stream = null;
-      mediaRecorder = null;
+      return microphoneError('provider', transcript);
+    } finally {
+      voice = null;
+      setMic();
     }
   }
-  function stopRecorder() {
-    const recorder = mediaRecorder;
-    const captured = chunks;
-    const tracks = stream?.getTracks() || [];
-    stream = null;
-    mediaRecorder = null;
-    const release = () => tracks.forEach((track) => track.stop());
-    return new Promise((resolve) => {
-      if (!recorder || recorder.state === 'inactive') { release(); return resolve(null); }
-      recorder.onstop = async () => {
-        release();
-        try {
-          const blob = new Blob(captured, { type: recorder.mimeType || 'audio/webm' });
-          if (!blob.size) return resolve(null);
-          const buf = new Uint8Array(await blob.arrayBuffer());
-          let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-          resolve({ base64: btoa(bin), mime: blob.type });
-        } catch (_) { resolve(null); }
-      };
-      try { recorder.stop(); }
-      catch (_) { release(); resolve(null); }
-    });
+
+  function startRecognition(attempt) {
+    let recognition;
+    try { recognition = new Recognition(); }
+    catch (_) { return finishVoice(attempt, 'service-not-allowed'); }
+    attempt.recognition = recognition;
+    recognition.lang = 'hi-IN';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    let finalized = [];
+    let confidence = 0;
+    let reason;
+    recognition.onstart = () => {
+      if (attempt.recognition === recognition && !attempt.stopping) setMic('listening');
+    };
+    recognition.onresult = (event) => {
+      if (attempt.recognition !== recognition) return;
+      const results = Array.from(event.results);
+      finalized = results.filter((result) => result.isFinal).map((result) => result[0].transcript);
+      confidence = results.find((result) => result.isFinal && result[0].confidence > 0)?.[0].confidence || 0;
+      $('heard').textContent = [...attempt.parts, ...results.map((result) => result[0].transcript)].join(' ').trim();
+    };
+    recognition.onerror = (event) => {
+      if (attempt.recognition !== recognition) return;
+      reason = event.error;
+      if (reason !== 'no-speech' && reason !== 'aborted') {
+        attempt.parts.push(...finalized);
+        return finishVoice(attempt, reason);
+      }
+    };
+    recognition.onend = () => {
+      if (attempt.recognition !== recognition) return;
+      attempt.recognition = null;
+      attempt.parts.push(...finalized);
+      attempt.confidence ||= confidence;
+      if (attempt.stopping) return finishVoice(attempt, attempt.timedOut ? 'timeout' : undefined);
+      if ((!reason || reason === 'no-speech') && attempt.reconnects < MAX_RECONNECTS) {
+        attempt.reconnects += 1;
+        setMic('reconnecting');
+        return startRecognition(attempt);
+      }
+      return finishVoice(attempt, reason === 'no-speech' || !reason ? 'interrupted' : reason);
+    };
+    try {
+      const track = attempt.capture?.track;
+      if (track?.readyState === 'live') {
+        try { recognition.start(track); return; } catch (_) { /* Try the browser's default input. */ }
+      }
+      recognition.start();
+    } catch (_) {
+      return finishVoice(attempt, 'audio-capture');
+    }
   }
 
   async function startListening() {
-    if (!S.data || S.listening || mediaRecorder) return;
+    if (!S.data || voice || lockingRate) return;
     if (!Recognition && !S.data.keys.sarvam) {
       showTapPanel();
-      $('typeForm').classList.remove('hidden');
+      showTypeForm(true);
       return say('इस ब्राउज़र में आवाज़ पहचान नहीं है। Chrome खोलिए, या बटन से लिखिए।', 'err');
     }
     window.speechSynthesis?.cancel();
-    S.listening = true; setMic('listening');
-    await startRecorder();
-    if (!Recognition) {
-      if (mediaRecorder) { setTimeout(stopListening, 8000); return; }
-      S.listening = false; setMic();
-      showTapPanel();
-      return say('माइक चालू नहीं हुआ। बटन से भी हिसाब लिख सकते हैं।', 'err');
-    }
-    let finalText = '', confidence = 0, recognitionError;
-    recognizer = new Recognition();
-    recognizer.lang = 'hi-IN';
-    recognizer.interimResults = true;
-    recognizer.maxAlternatives = 1;
-    recognizer.onresult = (ev) => {
-      let interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const r = ev.results[i];
-        if (r.isFinal) { finalText += r[0].transcript + ' '; confidence = r[0].confidence; } else interim += r[0].transcript;
-      }
-      $('heard').textContent = '… ' + (finalText + interim).trim();
-    };
-    recognizer.onerror = (ev) => { recognitionError = ev.error; };
-    const finish = async () => {
-      S.lastAudio = await stopRecorder();
-      recognizer = null;
-      S.listening = false; setMic();
-      if (['not-allowed', 'service-not-allowed', 'audio-capture', 'network'].includes(recognitionError)) {
-        showTapPanel();
-        return say('आवाज़ पहचान चालू नहीं हुई। माइक की अनुमति और इंटरनेट देखिए, या बटन से लिखिए।', 'err');
-      }
-      if (finalText.trim()) handleUtterance(finalText, confidence);
-      else noise();
-    };
-    recognizer.onend = finish;
-    try { recognizer.start(); }
-    catch (_) { recognitionError = 'audio-capture'; return finish(); }
-  }
-
-  async function stopListening() {
-    if (!S.listening) return;
-    if (recognizer) { recognizer.stop(); return; }
-    if (Recognition || !mediaRecorder) return;
-    // Sarvam path (no browser recognition): send the clip to the server.
-    S.listening = false; setMic('busy');
-    S.lastAudio = await stopRecorder();
+    S.lastAudio = null;
+    $('heard').textContent = '';
+    const attempt = { capture: null, parts: [], confidence: 0, reconnects: 0 };
+    voice = attempt;
+    setMic('opening');
     try {
-      const r = await api('POST', '/api/stt', { audioBase64: S.lastAudio && S.lastAudio.base64, audioMime: S.lastAudio && S.lastAudio.mime });
-      setMic(); handleUtterance(r.transcript, 1);
-    } catch (e) { setMic(); say('आवाज़ पहचान नहीं हुई: ' + e.message, 'err'); }
+      attempt.capture = await openCapture();
+    } catch (error) {
+      const reason = ['NotAllowedError', 'SecurityError'].includes(error.name) ? 'not-allowed' : 'audio-capture';
+      return finishVoice(attempt, reason);
+    }
+    if (!Recognition && !attempt.capture?.canRecord) return finishVoice(attempt, 'audio-capture');
+    attempt.deadline = setTimeout(() => {
+      attempt.timedOut = true;
+      stopListening(attempt);
+    }, MAX_VOICE_MS);
+    if (Recognition) return startRecognition(attempt);
+    setMic('listening');
   }
 
-  function setMic(mode) {
-    $('mic').className = 'mic' + (mode ? ' ' + mode : '');
-    $('micLabel').textContent = mode === 'listening' ? 'बोलिए… छोड़ें' : mode === 'busy' ? 'समझ रहा हूँ…' : 'दबाकर बोलिए';
+  function stopListening(attempt) {
+    if (voice !== attempt || attempt.stopping || attempt.finishing) return;
+    attempt.stopping = true;
+    setMic('busy');
+    if (!attempt.recognition) return finishVoice(attempt, attempt.timedOut ? 'timeout' : undefined);
+    attempt.stopDeadline = setTimeout(() => finishVoice(attempt, attempt.timedOut ? 'timeout' : 'interrupted'), 1800);
+    try { attempt.recognition.stop(); }
+    catch (_) { return finishVoice(attempt, 'interrupted'); }
   }
 
-  // Hold to talk; a quick tap also works (listens until you pause).
-  $('mic').addEventListener('pointerdown', (e) => { e.preventDefault(); pressStart = Date.now(); return startListening(); });
-  $('mic').addEventListener('pointerup', () => { if (Date.now() - pressStart > 500) stopListening(); });
-  $('mic').addEventListener('pointerleave', () => { if (S.listening && Date.now() - pressStart > 500) stopListening(); });
+  $('mic').addEventListener('click', () => voice ? stopListening(voice) : startListening());
 
   // ---------- rate lock: 5-second recorded agreement with the contractor ----------
   async function rateLock(contractorId) {
-    if (S.listening || mediaRecorder) return;
-    const c = contractorById(contractorId);
-    await say(`${hiName(c)} से रेट बोलवाइए। पाँच सेकंड रिकॉर्डिंग।`, 'ask');
-    await startRecorder();
-    if (!mediaRecorder) return say('माइक नहीं मिला।', 'err');
-    setMic('listening');
-    setTimeout(async () => {
-      const audio = await stopRecorder();
-      setMic();
-      await api('POST', '/api/ratelock', { contractorId, audioBase64: audio && audio.base64, audioMime: audio && audio.mime });
+    if (voice || lockingRate) return;
+    const contractor = contractorById(contractorId);
+    if (!contractor) return;
+    lockingRate = true;
+    setMic('opening');
+    let capture;
+    try {
+      await say(`${hiName(contractor)} से रेट बोलवाइए। पाँच सेकंड रिकॉर्डिंग।`, 'ask');
+      capture = await openCapture();
+      if (!capture?.canRecord) return microphoneError('audio-capture');
+      setMic('agreement');
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      const audio = await capture.stop();
+      capture = null;
+      if (!audio) return microphoneError('audio-capture');
+      await api('POST', '/api/ratelock', { contractorId, audioBase64: audio.base64, audioMime: audio.mime });
       await refresh();
-      say(`${hiName(c)} का रेट ${rupees(c.ratePaise)} रोज़ाना सेव हो गया, रिकॉर्डिंग के साथ।`, 'ok');
-    }, 5000);
+      return say(`${hiName(contractor)} का रेट ${rupees(contractor.ratePaise)} रोज़ाना सेव हो गया, रिकॉर्डिंग के साथ।`, 'ok');
+    } catch (error) {
+      return microphoneError(error.name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture');
+    } finally {
+      await capture?.stop();
+      lockingRate = false;
+      setMic();
+    }
   }
+
 
   // ---------- rendering ----------
   function render() {
     const d = S.data; if (!d) return;
+    judge?.update(d);
     const queued = readQueue();
     $('retryQueue').classList.toggle('hidden', !queued.length);
     $('who').textContent = `${d.worker.nameHi || ''} ${d.worker.name} · ${d.worker.city}`;
     $('totalDue').textContent = inr(visibleContractors().reduce((s, c) => s + c.summary.balance, 0));
-    $('mode').textContent = d.keys.sarvam
-      ? 'आवाज़: Sarvam AI (server key set)'
-      : 'आवाज़: ब्राउज़र की हिंदी पहचान (no API key needed) · Sarvam key not set';
+    $('mode').textContent = Recognition
+      ? 'हिंदी और Hinglish · Browser voice'
+      : d.keys.sarvam ? 'हिंदी · Sarvam voice' : 'बटन या टाइप करके भी लिख सकते हैं · Tap or type';
     $('tiles').innerHTML = visibleContractors().map((c) => `
       <div class="tile" style="--c:${c.color || '#888'}">
         <div class="name">${c.nameHi || c.name} <small>${c.name}${c.rateLock ? ' · 🔒' : ''}</small></div>
@@ -646,7 +771,7 @@
         <div class="actions">
           ${c.rateLock && c.rateLock.audioFile ? `<button class="btn" data-play="${c.rateLock.audioFile}">▶ रेट</button>` : ''}
           <button class="btn" data-lock="${c.id}">🔒 रेट लॉक</button>
-          <a class="btn" href="/claim/${encodeURIComponent(c.id)}">📄 मज़दूरी का हिसाब</a>
+          <a class="btn" href="${ledgerUrl('/claim/' + encodeURIComponent(c.id))}">📄 मज़दूरी का हिसाब</a>
         </div>
       </div>`).join('');
     const pending = queued.map((q) => `<div class="entry pending"><div class="bar"></div><div><div class="line1">${q.contractorName || ''} · ${attWord(q.attendance)}</div><div class="line2">बाद में जुड़ेगा · waiting for internet</div></div><div class="amt">…</div></div>`).join('');
@@ -699,21 +824,54 @@
     if (rm) return rowAction(rm);
     const t = ev.target.closest('[data-play],[data-lock],[data-say]');
     if (!t) return;
-    if (t.dataset.play) new Audio('/api/audio/' + t.dataset.play).play();
+    if (t.dataset.play) new Audio(ledgerUrl('/api/audio/' + encodeURIComponent(t.dataset.play))).play();
     if (t.dataset.lock) rateLock(t.dataset.lock);
     if (t.dataset.say) { S.lastAudio = null; handleUtterance(t.dataset.say, 1); }
   });
-  $('typeToggle').addEventListener('click', () => $('typeForm').classList.toggle('hidden'));
+  function showTypeForm(show) {
+    $('typeForm').classList.toggle('hidden', !show);
+    $('typeToggle').setAttribute('aria-expanded', String(show));
+  }
+  $('typeToggle').addEventListener('click', () => showTypeForm($('typeForm').classList.contains('hidden')));
   $('typeForm').addEventListener('submit', (e) => { e.preventDefault(); const v = $('typeInput').value; $('typeInput').value = ''; S.lastAudio = null; handleUtterance(v, 1); });
-  $('resetDemo').addEventListener('click', async () => { localStorage.removeItem(QUEUE_KEY); S.pending = null; S.data = await api('POST', '/api/reset'); render(); say('डेमो डेटा फिर से लोड हो गया।'); });
+  async function resetDemo() {
+    if (!S.data) return;
+    try {
+      S.data = await api('POST', '/api/reset');
+      writeQueue([]);
+      S.pending = null;
+      S.lastAudio = null;
+      judge?.reset();
+      render();
+      return say('डेमो डेटा फिर से लोड हो गया।');
+    } catch (_) {
+      return say('डेमो फिर से शुरू नहीं हो पाया। पेज दोबारा खोलिए।', 'err');
+    }
+  }
+  $('resetDemo').addEventListener('click', resetDemo);
+  if (judge) $('judgeRestart').addEventListener('click', resetDemo);
 
   // Exposed for automated checks.
   window.Hisaab = { handleUtterance, state: S };
 
-  refresh().then(() => {
+  async function start() {
+    if (judge) {
+      const session = await api('POST', '/api/judge/session');
+      if (!session.id) throw new Error('The walkthrough could not start.');
+      judgeId = session.id;
+    }
+    await refresh();
+  }
+
+  const initialPrompt = $('say').textContent;
+  start().then(() => {
     if (!navigator.onLine) $('offline').classList.remove('hidden');
     retryQueue();
+    if (S.listening || $('say').textContent !== initialPrompt) return;
     const hour = new Date().getHours();
-    if (hour >= 18) $('say').textContent = `${S.data.worker.nameHi} भाई, आज का हिसाब बोलो। बटन दबाकर बोलिए।`;
-  }).catch(() => say('सर्वर से नहीं जुड़ पाया।', 'err'));
+    if (hour >= 18) $('say').textContent = `${S.data.worker.nameHi} भाई, आज का हिसाब बोलिए।`;
+  }).catch((error) => {
+    judge?.unavailable(error.message);
+    return say('सर्वर से नहीं जुड़ पाया।', 'err');
+  });
 })();
