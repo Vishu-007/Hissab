@@ -212,7 +212,12 @@ const routes = {
     form.append('file', new Blob([Buffer.from(b.audioBase64 || '', 'base64')], { type: b.audioMime || 'audio/webm' }), 'clip.webm');
     form.append('model', SARVAM_MODEL);
     form.append('language_code', 'hi-IN');
-    const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': SARVAM_KEY }, body: form });
+    const r = await fetch('https://api.sarvam.ai/speech-to-text', {
+      method: 'POST',
+      headers: { 'api-subscription-key': SARVAM_KEY },
+      body: form,
+      signal: AbortSignal.timeout(15000),
+    });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) return [502, { error: 'sarvam error', detail: data }];
     return [200, { transcript: data.transcript || '', provider: 'sarvam' }];

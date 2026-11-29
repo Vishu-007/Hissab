@@ -19,6 +19,8 @@ docker compose up --build
 
 Open **http://localhost:3000** in **Google Chrome on the machine running Docker**. The app starts with demo data for Raju. You can start it with no `.env` or API keys. Check `http://localhost:3000/healthz` for `{"ok":true}`.
 
+If Brave reports a speech service connection error, open the same URL in Google Chrome and allow the microphone. To use Brave's microphone with server transcription, copy `.env.example` to `.env`, set `SARVAM_API_KEY`, and run `docker compose up -d` to apply the setting. Hisaab sends the clip to Sarvam when you stop recording.
+
 Without Docker: `node server.js` (Node 20+, no `npm install` needed, zero dependencies).
 
 Tests: `npm test` (also run during the Docker build).

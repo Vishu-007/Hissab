@@ -569,15 +569,15 @@
     'not-allowed': 'माइक की अनुमति बंद है। ब्राउज़र में इस साइट के लिए Microphone की अनुमति दें, या बटन से लिखिए।',
     'service-not-allowed': 'इस ब्राउज़र में आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या बटन से लिखिए।',
     'audio-capture': 'माइक से आवाज़ नहीं मिल रही। Windows में सही इनपुट चुनिए या बटन से लिखिए।',
-    'network': 'आवाज़ पहचान सेवा से कनेक्शन टूट गया। इंटरनेट देखकर फिर बोलिए या बटन से लिखिए।',
+    'network': 'ब्राउज़र की आवाज़ पहचान सेवा नहीं जुड़ी। यही पेज Google Chrome में खोलें। Browser speech service unavailable. Open this page in Google Chrome.',
     'language-not-supported': 'इस ब्राउज़र में हिंदी आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या नीचे लिखिए।',
     'interrupted': 'आवाज़ पहचान बीच में रुक गई। फिर बोलिए या नीचे सुने हुए शब्द जाँचिए।',
     'timeout': '30 सेकंड पूरे हुए। फिर बोलिए या नीचे सुने हुए शब्द जाँचिए।',
-    'provider': 'आवाज़ पहचान सेवा ने जवाब नहीं दिया। फिर बोलिए या बटन से लिखिए।',
+    'provider': 'Sarvam से आवाज़ का जवाब नहीं मिला। फिर बोलिए या नीचे लिखिए। Server transcription failed. Try the mic again.',
   };
 
   function microphoneError(reason, transcript = '') {
-    showTapPanel();
+    if (reason !== 'network') showTapPanel();
     showTypeForm(true);
     if (transcript) $('typeInput').value = transcript;
     return say(MIC_ERRORS[reason] || MIC_ERRORS.interrupted, 'err');
@@ -615,7 +615,7 @@
     try {
       S.lastAudio = (await attempt.capture?.stop()) || null;
       if (failure) return microphoneError(failure, transcript);
-      if (Recognition) return transcript ? handleUtterance(transcript, attempt.confidence) : noise();
+      if (!attempt.useServer) return transcript ? handleUtterance(transcript, attempt.confidence) : noise();
       if (!S.lastAudio) return microphoneError('audio-capture');
       const result = await api('POST', '/api/stt', { audioBase64: S.lastAudio.base64, audioMime: S.lastAudio.mime });
       return handleUtterance(result.transcript, 1);
@@ -701,12 +701,13 @@
       const reason = ['NotAllowedError', 'SecurityError'].includes(error.name) ? 'not-allowed' : 'audio-capture';
       return finishVoice(attempt, reason);
     }
-    if (!Recognition && !attempt.capture?.canRecord) return finishVoice(attempt, 'audio-capture');
+    attempt.useServer = Boolean(S.data.keys.sarvam && attempt.capture?.canRecord);
+    if (!attempt.useServer && !Recognition) return finishVoice(attempt, 'audio-capture');
     attempt.deadline = setTimeout(() => {
       attempt.timedOut = true;
       stopListening(attempt);
     }, MAX_VOICE_MS);
-    if (Recognition) return startRecognition(attempt);
+    if (!attempt.useServer) return startRecognition(attempt);
     setMic('listening');
   }
 
@@ -760,9 +761,9 @@
     $('retryQueue').classList.toggle('hidden', !queued.length);
     $('who').textContent = `${d.worker.nameHi || ''} ${d.worker.name} · ${d.worker.city}`;
     $('totalDue').textContent = inr(visibleContractors().reduce((s, c) => s + c.summary.balance, 0));
-    $('mode').textContent = Recognition
-      ? 'हिंदी और Hinglish · Browser voice'
-      : d.keys.sarvam ? 'हिंदी · Sarvam voice' : 'बटन या टाइप करके भी लिख सकते हैं · Tap or type';
+    $('mode').textContent = d.keys.sarvam
+      ? 'हिंदी और Hinglish · Sarvam voice'
+      : Recognition ? 'हिंदी और Hinglish · Browser voice' : 'बटन या टाइप करके भी लिख सकते हैं · Tap or type';
     $('tiles').innerHTML = visibleContractors().map((c) => `
       <div class="tile" style="--c:${c.color || '#888'}">
         <div class="name">${c.nameHi || c.name} <small>${c.name}${c.rateLock ? ' · 🔒' : ''}</small></div>

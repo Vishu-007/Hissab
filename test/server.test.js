@@ -135,7 +135,7 @@ test('remove and restore a payment; bad requests are refused', async () => {
   assert.equal((await post('/api/remove', { kind: 'payment', id: 'missing' })).status, 404);
 });
 
-async function openClient(fetchRequest = fetch, { Recognition, mediaDevices } = {}) {
+async function openClient(fetchRequest = fetch, { Recognition, mediaDevices, MediaRecorder } = {}) {
   // Drive the same transcript handler used by the microphone and test chips.
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
@@ -166,6 +166,9 @@ async function openClient(fetchRequest = fetch, { Recognition, mediaDevices } = 
     window,
     document: { getElementById: element, addEventListener() {} },
     navigator: { onLine: true, mediaDevices },
+    MediaRecorder,
+    Blob,
+    btoa,
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     crypto: webcrypto,
     setTimeout, clearTimeout,
@@ -295,6 +298,53 @@ function simulatedRecognition() {
   }
   return { Recognition, attempts };
 }
+
+test('configured Sarvam records and transcribes even when the browser exposes speech recognition', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  const clip = new Blob(['sample'], { type: 'audio/webm' });
+  class MediaRecorder {
+    start() { this.ondataavailable({ data: clip }); }
+    stop() { return this.onstop(); }
+  }
+  let releases = 0;
+  const track = { readyState: 'live', stop() { releases += 1; } };
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const requests = [];
+  const { element } = await openClient(async (url, options) => {
+    if (url.endsWith('/api/state')) {
+      const data = await state();
+      return Response.json({ ...data, entries: [], keys: { sarvam: true } });
+    }
+    if (url.endsWith('/api/stt')) {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ transcript: 'Aaj Ramesh ke yahan full din 650 tay, 200 advance mila' });
+    }
+    return fetch(url, options);
+  }, { Recognition, MediaRecorder, mediaDevices: { getUserMedia: async () => stream } });
+
+  await element('mic').events.click();
+  assert.match(element('voiceStatus').textContent, /Listening/);
+  assert.equal(attempts.length, 0);
+  assert.equal(requests.length, 0);
+  await element('mic').events.click();
+  assert.deepEqual(requests, [{ audioBase64: 'c2FtcGxl', audioMime: 'audio/webm' }]);
+  assert.match(element('heard').textContent, /Ramesh/);
+  assert.match(element('say').textContent, /200 रुपये/);
+  assert.match(element('voiceStatus').textContent, /Ready/);
+  assert.equal(releases, 1);
+});
+
+test('browser speech network errors offer Chrome and keep the transcript editable', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  const { element } = await openClient(fetch, { Recognition });
+  await element('mic').events.click();
+  attempts[0].result('Aaj Ramesh ke yahan full din');
+  await attempts[0].onerror({ error: 'network' });
+  assert.equal(attempts.length, 1);
+  assert.match(element('say').textContent, /Browser speech service unavailable.*Google Chrome/);
+  assert.equal(element('typeInput').value, 'Aaj Ramesh ke yahan full din');
+  assert.match(element('voiceStatus').textContent, /Ready/);
+});
 
 test('mic keeps a click-to-listen session across a pause and processes the full transcript on stop', { timeout: 5000 }, async () => {
   const { Recognition, attempts } = simulatedRecognition();
