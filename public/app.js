@@ -527,6 +527,8 @@
 
   // ---------- microphone: browser speech recognition + evidence recording ----------
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mobileSpeech = Boolean(navigator.userAgentData?.mobile
+    || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
   const MAX_VOICE_MS = 30000;
   const MAX_RECONNECTS = 2;
   let voice = null;
@@ -584,7 +586,9 @@
   const MIC_ERRORS = {
     'not-allowed': 'माइक की अनुमति बंद है। ब्राउज़र में इस साइट के लिए Microphone की अनुमति दें, या बटन से लिखिए।',
     'service-not-allowed': 'इस ब्राउज़र में आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या बटन से लिखिए।',
-    'audio-capture': 'माइक से आवाज़ नहीं मिल रही। Windows में सही इनपुट चुनिए या बटन से लिखिए।',
+    'audio-capture': 'माइक से आवाज़ नहीं मिल रही। डिवाइस में माइक जाँचिए या नीचे लिखिए।',
+    'no-speech': 'कोई शब्द नहीं सुना। माइक दबाएँ, सुनने का संकेत आने पर एक पूरा वाक्य बोलें।',
+    'review': 'सुने हुए शब्द नीचे जाँचकर भेजें, या माइक दबाकर फिर बोलें।',
     'network': 'ब्राउज़र की आवाज़ पहचान सेवा नहीं जुड़ी। यही पेज Google Chrome में खोलें। Browser speech service unavailable. Open this page in Google Chrome.',
     'language-not-supported': 'इस ब्राउज़र में हिंदी आवाज़ पहचान उपलब्ध नहीं है। Chrome में खोलिए या नीचे लिखिए।',
     'interrupted': 'आवाज़ पहचान बीच में रुक गई। फिर बोलिए या नीचे सुने हुए शब्द जाँचिए।',
@@ -630,8 +634,16 @@
     const transcript = attempt.parts.join(' ').trim();
     try {
       S.lastAudio = (await attempt.capture?.stop()) || null;
-      if (failure) return microphoneError(failure, transcript);
-      if (!attempt.useServer) return transcript ? handleUtterance(transcript, attempt.confidence) : noise();
+      if (failure) return microphoneError(failure, transcript || attempt.partial);
+      if (!attempt.useServer) {
+        if (attempt.singleUtterance) {
+          if (!transcript && !attempt.partial) return microphoneError('no-speech');
+          if (!transcript || (attempt.confidence > 0 && attempt.confidence < 0.4)) {
+            return microphoneError('review', transcript || attempt.partial);
+          }
+        }
+        return transcript ? handleUtterance(transcript, attempt.confidence) : noise();
+      }
       if (!S.lastAudio) return microphoneError('audio-capture');
       const result = await api('POST', '/api/stt', { audioBase64: S.lastAudio.base64, audioMime: S.lastAudio.mime });
       return handleUtterance(result.transcript, 1);
@@ -649,7 +661,7 @@
     catch (_) { return finishVoice(attempt, 'service-not-allowed'); }
     attempt.recognition = recognition;
     recognition.lang = 'hi-IN';
-    recognition.continuous = true;
+    recognition.continuous = !attempt.singleUtterance;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
@@ -664,7 +676,9 @@
       const results = Array.from(event.results);
       finalized = results.filter((result) => result.isFinal).map((result) => result[0].transcript);
       confidence = results.find((result) => result.isFinal && result[0].confidence > 0)?.[0].confidence || 0;
-      $('heard').textContent = [...attempt.parts, ...results.map((result) => result[0].transcript)].join(' ').trim();
+      const heard = [...attempt.parts, ...results.map((result) => result[0].transcript)].join(' ').trim();
+      if (attempt.singleUtterance && heard) attempt.partial = heard;
+      $('heard').textContent = heard;
     };
     recognition.onerror = (event) => {
       if (attempt.recognition !== recognition) return;
@@ -680,6 +694,9 @@
       attempt.parts.push(...finalized);
       attempt.confidence ||= confidence;
       if (attempt.stopping) return finishVoice(attempt, attempt.timedOut ? 'timeout' : undefined);
+      // Android ends a single utterance when the speaker pauses. Process it
+      // once instead of reopening the mic and waiting for another sentence.
+      if (attempt.singleUtterance) return finishVoice(attempt, reason === 'aborted' ? 'interrupted' : undefined);
       if ((!reason || reason === 'no-speech') && attempt.reconnects < MAX_RECONNECTS) {
         attempt.reconnects += 1;
         setMic('reconnecting');
@@ -711,13 +728,23 @@
     const attempt = { capture: null, parts: [], confidence: 0, reconnects: 0 };
     voice = attempt;
     setMic('opening');
+    // Mobile browser STT owns the mic. MediaRecorder is used separately only
+    // when transcription is handled by the server.
+    attempt.singleUtterance = mobileSpeech && Boolean(Recognition);
     try {
-      attempt.capture = await openCapture();
+      if (!attempt.singleUtterance || (S.data.keys.sarvam && typeof MediaRecorder !== 'undefined')) {
+        attempt.capture = await openCapture();
+      }
+      attempt.useServer = Boolean(S.data.keys.sarvam && attempt.capture?.canRecord);
+      if (attempt.singleUtterance && !attempt.useServer && attempt.capture) {
+        // Release the recorder's stream before falling back to the native mic.
+        await attempt.capture.stop();
+        attempt.capture = null;
+      }
     } catch (error) {
       const reason = ['NotAllowedError', 'SecurityError'].includes(error.name) ? 'not-allowed' : 'audio-capture';
       return finishVoice(attempt, reason);
     }
-    attempt.useServer = Boolean(S.data.keys.sarvam && attempt.capture?.canRecord);
     if (!attempt.useServer && !Recognition) return finishVoice(attempt, 'audio-capture');
     attempt.deadline = setTimeout(() => {
       attempt.timedOut = true;
