@@ -1,0 +1,17 @@
+services:
+  hisaab:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - TZ=Asia/Kolkata
+      # All optional. The app starts and works without any of these.
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - SARVAM_STT_MODEL=${SARVAM_STT_MODEL:-saaras:v3}
+      - MIN_WAGE_DAILY_INR=${MIN_WAGE_DAILY_INR:-899}
+    volumes:
+      - hisaab-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  hisaab-data:

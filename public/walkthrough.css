@@ -1,0 +1,40 @@
+#judgeVoice[hidden], .judge-voice [hidden] { display: none; }
+.judge-mode .welcome, .judge-mode .try, .judge-mode .voice-examples-link { display: none; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-actions .welcome-cta-secondary {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+}
+.welcome-actions .welcome-cta-secondary:hover { background: rgba(127, 127, 127, 0.12); }
+.welcome-actions + .welcome-note { display: block; margin: 8px 0 0; }
+#voice-tools, #voice-examples { scroll-margin-top: 70px; }
+.voice-examples-link { display: inline-block; margin-top: 8px; color: var(--leaf); font-size: 13px; }
+.judge-voice {
+  margin-bottom: 12px;
+  padding: 15px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+.judge-header, .judge-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.judge-header { justify-content: space-between; }
+.judge-header a { color: var(--leaf); font-size: 13px; }
+.judge-progress { margin: 0; color: var(--leaf); font-size: 13px; font-weight: 700; }
+.judge-voice h2 { margin: 6px 0 3px; font-size: 23px; line-height: 1.25; }
+#judgeInstruction { margin: 0 0 8px; color: var(--muted); }
+.judge-phrase {
+  margin: 0 0 7px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--leaf);
+  border-radius: 4px;
+  background: #edf3e3;
+  font-weight: 650;
+}
+.judge-phrase:has(> [hidden]) { display: none; }
+.judge-phrase p { margin: 0; }
+#judgePhraseHi { color: var(--muted); font-size: 14px; font-weight: 500; }
+.judge-confirmation { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.judge-balance { margin: 0 0 8px; color: var(--forest); font-weight: 750; }
+.judge-actions .btn { min-height: 33px; }
+#judgeStatement { background: var(--forest); color: white; }

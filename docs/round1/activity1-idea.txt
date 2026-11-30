@@ -1,0 +1,15 @@
+The Problem: Construction employs 12% of India's workforce (PLFS 2025), yet millions of migrant workers have no written record of what they are owed. Wages are agreed verbally with a thekedar (labour contractor), kharchi and advances are deducted from memory, and on payday it is the contractor's notebook against the worker's word. Casual labourers earn just ₹455/day (men) and ₹315/day (women) on average (PLFS 2025), and Bengaluru Metro subcontractors have left migrant workers unpaid for months. Losing ₹500 to ₹2,000 per pay cycle pushes families into debt.
+
+Who Has It, Where & How Often: Consider Raju, 26, from Gaya in Bihar, working on construction sites in Whitefield, Bengaluru. He studied till Class 5, speaks Bhojpuri and Hindi (not Kannada or English), and uses a basic Android phone. He works under two or three contractors a month. Every evening after a ten-hour shift he earns a wage he cannot write down, and every payday he loses unpaid half-days, overtime or disputed advances because he has no proof.
+
+The Voice-First Product (Hisaab): a lightweight voice wage app with one giant microphone button and zero typing.
+
+1. Evening logging: At 8 PM Hisaab plays a spoken nudge. Raju holds the button and says: "Aaj Ramesh thekedar ki site pe full haziri aur 2 ghante overtime kiya, 650 tay hua, 200 kharchi mili." With no network, the recording is saved on the phone and processed once he is back online.
+
+2. Understanding and exact math: Hisaab understands site words (haziri, aadha din, overtime, kharchi, peshgi) and spoken corrections ("Kal 650 nahi 600 tha"). AI extracts the entry; a fixed ledger engine, not the AI, computes every rupee. It reads back: "Theek hai. Aaj ka ₹650 plus overtime, kharchi ₹200. Ramesh pe ab ₹2,400 baaki." If something is missing it asks one question: "Overtime ka rate kya tay hua tha?"
+
+3. Proof: Every entry keeps Raju's original recording with a tamper-evident timestamp and an optional site location. On Day 1 of a new job he can record a 5-second verbal rate agreement with the contractor. Sharing a daily slip with the thekedar is optional; entries stay private by default.
+
+4. Payday and complaints: Raju asks "Ramesh pe kitna baaki hai?" and hears his day-by-day balance. If shortchanged, he says "Complaint ke liye hisaab bhejo", and Hisaab turns his voice logs into a dated Kannada and English wage-claim page, checked against Karnataka's minimum wage, with links to his original recordings, ready for his family, the builder or a labour helpline.
+
+Why Voice Comes First: Ledger apps like Khatabook are built for literate shopkeepers with keyboards. After a ten-hour shift, speaking one sentence in his mother tongue is the only record-keeping Raju will do. His dated voice is both the interface and the proof, and voice AI turns informal Bhojpuri-Hindi speech into Kannada and English accountability. Without voice, there is no product for Raju.
