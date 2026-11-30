@@ -92,6 +92,53 @@ main { max-width: var(--frame); margin: 0 auto; padding: 28px 24px 40px; }
 .mic.listening .mic-icon i, .mic.reconnecting .mic-icon i { position: static; width: 11px; height: 11px; background: currentColor; border: 0; border-radius: 2px; }
 .mic.listening .mic-icon::before, .mic.listening .mic-icon::after,
 .mic.reconnecting .mic-icon::before, .mic.reconnecting .mic-icon::after { display: none; }
+/* The mic stays pinned at the bottom of the screen, within thumb reach,
+   however far the diary is scrolled. .capture isolates its own stacking
+   context, so the card itself must sit above the cards that follow it. */
+.capture { z-index: 20; }
+.mic {
+  position: fixed; z-index: 20; left: 0; right: 0; margin: 0 auto;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  width: 76px; height: 76px; min-height: 0; padding: 0; gap: 0; border-radius: 50%;
+  box-shadow: 0 0 0 4px var(--forest), 0 12px 28px #0d261b59;
+  touch-action: none; /* a finger on the button drags it instead of scrolling (public/mic-drag.js) */
+}
+.mic[data-dragging] { cursor: grabbing; transform: scale(1.06); box-shadow: 0 0 0 4px var(--forest), 0 18px 36px #0d261b73; transition: none; }
+/* Round mic: the glyph carries the state (mic = ready, square = stop); the
+   text label stays in the DOM for screen readers only. */
+#micLabel {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.mic .mic-icon { background: transparent; color: #163b2c; transform: scale(1.45); }
+.mic.listening, .mic.reconnecting, .mic.agreement { background: #c8442c; color: #fff; }
+.mic.listening:hover, .mic.reconnecting:hover { background: #d6543b; }
+.mic.listening .mic-icon, .mic.reconnecting .mic-icon, .mic.agreement .mic-icon { background: transparent; color: #fff; }
+
+/* Voice rings: --level (0..1) is the live input loudness set by
+   public/mic-level.js. While listening the rings are always visible, and they
+   swell outward as the user speaks. */
+.mic::before, .mic::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%; pointer-events: none;
+  border: 3px solid #e2583c; opacity: 0; transform: scale(1);
+  transition: transform .08s linear, opacity .15s linear;
+}
+.mic.listening::before, .mic.reconnecting::before, .mic.agreement::before {
+  opacity: calc(.45 + var(--level, 0) * .55);
+  transform: scale(calc(1.1 + var(--level, 0) * .45));
+}
+.mic.listening::after, .mic.reconnecting::after, .mic.agreement::after {
+  border-width: 2px;
+  opacity: calc(.18 + var(--level, 0) * .5);
+  transform: scale(calc(1.22 + var(--level, 0) * 1));
+}
+/* Processing: a spinning arc around the button. */
+.mic.busy::before, .mic.opening::before {
+  opacity: 1; border-color: transparent; border-top-color: var(--leaf);
+  animation: mic-spin .9s linear infinite;
+}
+@keyframes mic-spin { to { transform: rotate(360deg); } }
+main { padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px)); }
 .mode { margin-top: 12px; color: #c9e2d0; font-size: 12px; }
 
 .reply, .tap, .typebox, .tile, .entry, .try {
@@ -239,6 +286,10 @@ main { max-width: var(--frame); margin: 0 auto; padding: 28px 24px 40px; }
   .entry .amt { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mic { transition: none; }
+  .mic, .mic::before, .mic::after { transition: none; }
+  .mic.busy::before, .mic.opening::before { animation: none; }
+  /* Show loudness by brightness only, without the rings moving. */
+  .mic.listening::before, .mic.reconnecting::before, .mic.agreement::before { transform: scale(1.1); }
+  .mic.listening::after, .mic.reconnecting::after, .mic.agreement::after { transform: scale(1.22); }
   .voice-status::before { animation: none !important; }
 }

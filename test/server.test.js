@@ -398,3 +398,17 @@ test('an interrupted transcript remains editable after the reconnect limit', { t
   assert.match(element('say').textContent, /बीच में रुक गई/);
   assert.equal((await state()).entries.length, before.entries.length);
 });
+
+test('Tap to log opens and closes the tap panel; saving an entry closes it', { timeout: 5000 }, async () => {
+  const { element } = await openClient();
+  const panel = element('tapPanel');
+  panel.classList.add('hidden'); // as in index.html
+  element('tapToggle').events.click();
+  assert.equal(panel.classList.contains('hidden'), false, 'first tap opens the panel');
+  element('tapToggle').events.click();
+  assert.equal(panel.classList.contains('hidden'), true, 'second tap closes it');
+  element('tapToggle').events.click();
+  assert.equal(panel.classList.contains('hidden'), false, 'third tap opens it again');
+  element('tapSave').events.click();
+  assert.equal(panel.classList.contains('hidden'), true, 'saving closes the panel');
+});

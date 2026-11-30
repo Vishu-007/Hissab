@@ -27,7 +27,7 @@ Tests: `npm test` (also run during the Docker build).
 
 ## Try it
 
-Click **Start listening** once. When the status says **Listening**, speak a sentence in Hindi or Hinglish, then click **Stop & review**. The app allows up to 30 seconds per attempt and can reconnect after a short pause. Select a **Try saying** example to simulate speech:
+Tap the round **🎙 mic button** once. When it turns red and the rings appear, speak a sentence in Hindi or Hinglish (the rings grow as it hears you), then tap it again to stop. The button stays on screen as you scroll; drag it anywhere you like and it remembers the spot. The app allows up to 30 seconds per attempt and can reconnect after a short pause. Select a **Try saying** example to simulate speech:
 
 For a quick demo, use **Log a shift → Correct a rate → Check balance → Wage statement**. Approve the first two prompts, then use the link shown in the response to open the printable statement and see the correction.
 

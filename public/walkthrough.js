@@ -73,8 +73,8 @@
     get('judgePhraseHi').textContent = step?.hindi || '';
     get('judgeConfirmation').hidden = !step;
     get('judgeConfirmation').textContent = step?.confirm
-      ? 'Select Start listening, say the phrase, then select Stop & review. When asked to confirm, start listening again and say “Haan”.'
-      : 'Select Start listening, say the phrase, then select Stop & review.';
+      ? 'Tap the round mic button, say the phrase, then tap it again to stop. When asked to confirm, tap the mic again and say “Haan”.'
+      : 'Tap the round mic button, say the phrase, then tap it again to stop.';
 
     const balance = data.contractors.find((contractor) => contractor.id === contractorId)?.summary.balance;
     get('judgeBalance').hidden = balance === undefined || stepIndex === 0;

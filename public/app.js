@@ -489,10 +489,16 @@
   }
 
   // ---------- tap fallback (after repeated noise) ----------
-  $('tapToggle').addEventListener('click', showTapPanel);
+  // The button opens and closes the panel; noise and mic errors only ever open it.
+  $('tapToggle').addEventListener('click', () => ($('tapPanel').classList.contains('hidden') ? showTapPanel() : hideTapPanel()));
+  function hideTapPanel() {
+    $('tapPanel').classList.add('hidden');
+    $('tapToggle').setAttribute('aria-expanded', 'false');
+  }
   function showTapPanel() {
     if (!S.data) return;
     $('tapPanel').classList.remove('hidden');
+    $('tapToggle').setAttribute('aria-expanded', 'true');
     S.tap = { contractorId: null, attendance: 1 };
     $('tapContractors').innerHTML = visibleContractors().map((c) => `<button class="btn" data-c="${c.id}">${hiName(c)} · ${inr(c.ratePaise)}</button>`).join('');
     $('tapAttendance').innerHTML = [[1, 'पूरा दिन'], [0.5, 'आधा दिन'], [1.5, 'डेढ़']].map(([a, l]) => `<button class="btn ${a === 1 ? 'sel' : ''}" data-a="${a}">${l}</button>`).join('');
@@ -513,7 +519,7 @@
   });
   $('tapSave').addEventListener('click', () => {
     const c = contractorById(S.tap.contractorId);
-    $('tapPanel').classList.add('hidden');
+    hideTapPanel();
     S.noiseFails = 0;
     if (!c) return;
     nextStep({ contractor: { id: c.id, name: c.name }, attendance: S.tap.attendance, otHours: 0, wage: null, advance: 0, transcript: '(tap entry)' });
@@ -525,6 +531,12 @@
   const MAX_RECONNECTS = 2;
   let voice = null;
   let lockingRate = false;
+
+  // public/mic-level.js listens for these to draw the live voice-level rings.
+  // Purely visual, so a failure here must never stop the recording.
+  function announceMic(name, detail) {
+    try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch (_) {}
+  }
 
   async function openCapture() {
     if (!navigator.mediaDevices?.getUserMedia) return null;
@@ -538,7 +550,11 @@
         recorder.start();
       } catch (_) { recorder = null; }
     }
-    const release = () => stream.getTracks().forEach((track) => track.stop());
+    announceMic('hisaab:mic-open', { stream });
+    const release = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      announceMic('hisaab:mic-close');
+    };
     return {
       track: stream.getAudioTracks()[0],
       canRecord: Boolean(recorder),

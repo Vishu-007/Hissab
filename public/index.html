@@ -75,7 +75,7 @@
         </section>
 
         <div class="entry-controls">
-          <button class="btn" id="tapToggle">बटन से लिखें · Tap to log</button>
+          <button class="btn" id="tapToggle" aria-controls="tapPanel" aria-expanded="false">बटन से लिखें · Tap to log</button>
           <button class="btn" id="typeToggle" aria-controls="typeForm" aria-expanded="false">टाइप करें · Type</button>
           <button class="btn hidden" id="retryQueue">↻ रुका हिसाब जोड़ें · Retry sync</button>
         </div>
@@ -120,5 +120,7 @@
   <script src="/parser.js"></script>
   <script src="/walkthrough.js"></script>
   <script src="/app.js"></script>
+  <script src="/mic-drag.js"></script>
+  <script src="/mic-level.js"></script>
 </body>
 </html>
