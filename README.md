@@ -27,7 +27,7 @@ Tests: `npm test` (also run during the Docker build).
 
 ## Try it
 
-Tap the round **🎙 mic button** once. When it turns red and the rings appear, speak a sentence in Hindi or Hinglish (the rings grow as it hears you), then tap it again to stop. The button stays on screen as you scroll; drag it anywhere you like and it remembers the spot. The app allows up to 30 seconds per attempt and can reconnect after a short pause. Select a **Try saying** example to simulate speech:
+Tap the round **🎙 mic button** once and wait for **Listening**. Say one sentence in Hindi or Hinglish. Mobile browser speech finishes when you pause. If the mic is still listening when you finish, tap again to stop. The button stays on screen as you scroll and remembers where you drag it. Select a **Try saying** example to simulate speech:
 
 For a quick demo, use **Log a shift → Correct a rate → Check balance → Wage statement**. Approve the first two prompts, then use the link shown in the response to open the printable statement and see the correction.
 
@@ -69,7 +69,7 @@ Mic ──► Speech-to-text ──► Parser (rule-based Hindi/Hinglish) ──
 
 - The parser proposes fields and `lib/ledger.js` calculates in integer paise. Overtime uses the agreed overtime rate or the recorded shift's daily rate ÷ 8 per hour.
 - The wage statement shows each correction with the previous value, new value and date. Removed entries can be restored, and the ledger records when each removal or restoration happened.
-- **Evidence:** each spoken entry stores its original audio clip (MediaRecorder), with the server time and the client time.
+- **Evidence:** when MediaRecorder is active, a spoken entry can store its original audio clip with the server time and client time. Mobile browser speech stores the transcript. Configure Sarvam to attach audio clips to mobile voice entries.
 - **Illustrative wage comparison:** the statement flags entries with a daily rate below `MIN_WAGE_DAILY_INR` (demo default ₹899/day). The applicable rate depends on the worker's category, location, and work date.
 
 | Path | What it is |

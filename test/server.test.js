@@ -135,7 +135,7 @@ test('remove and restore a payment; bad requests are refused', async () => {
   assert.equal((await post('/api/remove', { kind: 'payment', id: 'missing' })).status, 404);
 });
 
-async function openClient(fetchRequest = fetch, { Recognition, mediaDevices, MediaRecorder } = {}) {
+async function openClient(fetchRequest = fetch, { Recognition, mediaDevices, MediaRecorder, userAgent } = {}) {
   // Drive the same transcript handler used by the microphone and test chips.
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
@@ -165,7 +165,7 @@ async function openClient(fetchRequest = fetch, { Recognition, mediaDevices, Med
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8'), {
     window,
     document: { getElementById: element, addEventListener() {} },
-    navigator: { onLine: true, mediaDevices },
+    navigator: { onLine: true, mediaDevices, userAgent },
     MediaRecorder,
     Blob,
     btoa,
@@ -292,12 +292,54 @@ function simulatedRecognition() {
     start(track) { this.track = track; this.onstart(); }
     stop() { this.finished = this.onend(); }
     abort() {}
-    result(transcript, isFinal = true) {
-      this.onresult({ results: [Object.assign([{ transcript, confidence: 0.9 }], { isFinal })] });
+    result(transcript, isFinal = true, confidence = 0.9) {
+      this.onresult({ results: [Object.assign([{ transcript, confidence }], { isFinal })] });
     }
   }
   return { Recognition, attempts };
 }
+
+test('mobile Chrome uses the native mic and processes the first completed utterance', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  let recordingRequests = 0;
+  const { element } = await openClient(fetch, {
+    Recognition,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/129.0 Mobile Safari/537.36',
+    mediaDevices: { getUserMedia() { recordingRequests += 1; } },
+  });
+
+  await element('mic').events.click();
+  assert.equal(recordingRequests, 0);
+  assert.equal(attempts[0].track, undefined);
+  assert.equal(attempts[0].continuous, false);
+  attempts[0].result('Ramesh pe kitna baaki hai?');
+  await attempts[0].onend();
+  assert.equal(attempts.length, 1);
+  assert.match(element('heard').textContent, /Ramesh pe kitna baaki hai/);
+  assert.match(element('say').textContent, /बाकी/);
+  assert.match(element('voiceStatus').textContent, /Ready/);
+});
+
+test('mobile Chrome keeps an unconfirmed transcript editable when recognition ends', { timeout: 5000 }, async () => {
+  const { Recognition, attempts } = simulatedRecognition();
+  const { element } = await openClient(fetch, { Recognition, userAgent: 'Android Chrome' });
+  const before = await state();
+  for (const [isFinal, confidence] of [[false, 0.9], [true, 0.2]]) {
+    await element('mic').events.click();
+    const recognition = attempts.at(-1);
+    recognition.result('Aaj Ramesh ke yahan full din', isFinal, confidence);
+    await recognition.onend();
+    assert.equal(element('typeInput').value, 'Aaj Ramesh ke yahan full din');
+    assert.match(element('say').textContent, /जाँचकर भेजें/);
+    assert.match(element('voiceStatus').textContent, /Ready/);
+  }
+  await element('mic').events.click();
+  await attempts.at(-1).onerror({ error: 'no-speech' });
+  await attempts.at(-1).onend();
+  assert.match(element('say').textContent, /कोई शब्द नहीं सुना/);
+  assert.equal(attempts.length, 3);
+  assert.equal((await state()).entries.length, before.entries.length);
+});
 
 test('configured Sarvam records and transcribes even when the browser exposes speech recognition', { timeout: 5000 }, async () => {
   const { Recognition, attempts } = simulatedRecognition();
@@ -320,7 +362,7 @@ test('configured Sarvam records and transcribes even when the browser exposes sp
       return Response.json({ transcript: 'Aaj Ramesh ke yahan full din 650 tay, 200 advance mila' });
     }
     return fetch(url, options);
-  }, { Recognition, MediaRecorder, mediaDevices: { getUserMedia: async () => stream } });
+  }, { Recognition, MediaRecorder, userAgent: 'Android Chrome', mediaDevices: { getUserMedia: async () => stream } });
 
   await element('mic').events.click();
   assert.match(element('voiceStatus').textContent, /Listening/);
